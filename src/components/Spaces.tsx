@@ -1,5 +1,6 @@
 // 작업 공간: 고르기 시트(촬영 화면의 '어디에 저장할까', 보관함의 '옮기기')와 만들기·설정 시트.
 import { useState } from 'react';
+import { QUALITIES, qualityLabel } from '../export';
 import { FILTERS } from '../scan/enhance';
 import { DEFAULT_SPACE, SPACE_COLORS, type Space } from '../store';
 import { Icon } from './icons';
@@ -8,10 +9,10 @@ import { cleanName, Sheet } from './Sheet';
 /** 새 문서 이름 앞말: 정해 둔 앞말 → 공간 이름 → scan */
 export const spacePrefix = (s: Space) => cleanName(s.prefix ?? '') || (s.id === DEFAULT_SPACE ? 'scan' : cleanName(s.name)) || 'scan';
 
-/** 이 공간에서 찍을 때 기본값을 한 줄로: "흑백 · 책" */
+/** 이 공간에서 찍을 때 기본값을 한 줄로: "흑백 · 책 · 작게" */
 export function spaceDefaults(s: Space) {
   const f = FILTERS.find((x) => x.id === s.filter)?.label;
-  return [f, s.book === undefined ? null : s.book ? '책' : '문서'].filter(Boolean).join(' · ');
+  return [f, s.book === undefined ? null : s.book ? '책' : '문서', qualityLabel(s.quality)].filter(Boolean).join(' · ');
 }
 
 export function SpaceMark({ color, icon = 'folder' }: { color: string; icon?: 'folder' | 'plus' }) {
@@ -73,13 +74,14 @@ export function SpaceEditor({ space, taken, docCount = 0, onSave, onDelete, onCl
   const [filter, setFilter] = useState(space?.filter);
   const [book, setBook] = useState(space?.book);
   const [prefix, setPrefix] = useState(space?.prefix ?? '');
+  const [quality, setQuality] = useState(space?.quality);
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
   const clean = name.replace(/\s+/g, ' ').trim();
   const dup = taken.includes(clean);
   const draft: Space = {
     id: space?.id ?? crypto.randomUUID(), createdAt: space?.createdAt ?? Date.now(),
-    name: clean, color, filter, book, prefix: cleanName(prefix) || undefined,
+    name: clean, color, filter, book, prefix: cleanName(prefix) || undefined, quality,
   };
 
   const act = async (fn: () => Promise<void> | void) => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
@@ -139,6 +141,15 @@ export function SpaceEditor({ space, taken, docCount = 0, onSave, onDelete, onCl
               <button type="button" role="radio" aria-checked={book === undefined} onClick={() => setBook(undefined)}>그대로</button>
               <button type="button" role="radio" aria-checked={book === false} onClick={() => setBook(false)}>문서</button>
               <button type="button" role="radio" aria-checked={book === true} onClick={() => setBook(true)}>책</button>
+            </div>
+          </div>
+          <div className="field">
+            <span id="sp-quality">내보내기 화질</span>
+            <div className="chips wrap" role="radiogroup" aria-labelledby="sp-quality">
+              <button type="button" role="radio" aria-checked={!quality} onClick={() => setQuality(undefined)}>앱 기본</button>
+              {QUALITIES.map((q) => (
+                <button type="button" key={q.id} role="radio" aria-checked={quality === q.id} onClick={() => setQuality(q.id)}>{q.label}</button>
+              ))}
             </div>
           </div>
           <label className="field">

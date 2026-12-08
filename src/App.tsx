@@ -15,7 +15,7 @@ import { FILTERS, isFilter, type Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import type { Warn } from './scan/quality';
 import { detectText, useLiveQuad } from './scan/useLiveQuad';
-import { makePdf } from './pdf';
+import { isQuality, makePdf } from './export';
 import { addPage, DEFAULT_SPACE, defaultSpace, getPage, getPages, listDocs, listPages, listSpaces, purgeTrash, putDoc, putSpace, restorePages, trashPages, type Doc, type Page, type Space } from './store';
 import { rotateJpeg } from './utils/image';
 import { timestampName } from './utils/share';
@@ -919,6 +919,7 @@ export default function App() {
             ? <>&lsquo;{(spaces.find((s) => s.id === saved.doc.spaceId) ?? spaces[0]).name}&rsquo; 공간에 저장했어요</>
             : '저장 공간이 모자라 보관함에 남기지 못했어요. 공유나 기기에 저장으로 보관해 주세요.'}
           stream={stream}
+          spaceQuality={((q) => (isQuality(q) ? q : undefined))(spaces.find((s) => s.id === saved.doc.spaceId)?.quality)}
           onRename={renameSaved}
           onClose={() => setSaved(null)}
         >

@@ -28,7 +28,7 @@ async function phoneWithPdf(phone: Page) {
   await phone.getByRole('button', { name: /PC로 보내기/ }).click();
 }
 
-test('코드 입력으로 연결해 PDF와 페이지 JPEG를 보내면 PC가 다운로드로 저장한다', async ({ browser, page: phone }) => {
+test('코드 입력으로 연결해 PDF를 보내고, 형식을 사진으로 바꾸면 쪽 JPEG를 보낸다. PC가 다운로드로 저장한다', async ({ browser, page: phone }) => {
   const { pc, code } = await openReceiver(browser);
   await phoneWithPdf(phone);
 
@@ -43,23 +43,28 @@ test('코드 입력으로 연결해 PDF와 페이지 JPEG를 보내면 PC가 다
   await expect(phone.getByText('PC에 연결됨')).toBeVisible({ timeout: 30_000 });
   await expect(pc.locator('.receive-status')).toHaveText('폰 1대 연결됨');
 
-  await phone.getByLabel('페이지 이미지(JPEG)도 보내기').check();
   const downloads: Buffer[] = [];
   const names: string[] = [];
   pc.on('download', async (d) => { names.push(d.suggestedFilename()); downloads.push(readFileSync((await d.path())!)); });
-  await phone.getByRole('button', { name: /보내기/ }).click();
-  await expect(phone.getByText('2개 파일을 보냈습니다')).toBeVisible({ timeout: 60_000 });
+  await phone.getByRole('button', { name: /^보내기/ }).click();
+  await expect(phone.getByText('PDF를 보냈습니다')).toBeVisible({ timeout: 60_000 });
+
+  // 연결은 이번 사용 동안 기억: 닫았다 다시 열면 바로 연결됨. 내보내기 시트에서 고른 형식·화질대로 보낸다
+  await phone.getByRole('button', { name: '닫기' }).click();
+  const sheet = phone.getByRole('dialog', { name: 'PDF 준비됨' });
+  await sheet.getByRole('radio', { name: '사진(JPEG)' }).click();
+  await sheet.getByRole('radio', { name: '작게' }).click();
+  await sheet.getByRole('button', { name: /PC로 보내기/ }).click();
+  await expect(phone.getByText('PC에 연결됨')).toBeVisible();
+  await expect(phone.getByText(/PC에 연결됨 · scan-\d{8}-\d{6}-01\.jpg/)).toBeVisible();
+  await phone.getByRole('button', { name: /^보내기/ }).click();
+  await expect(phone.getByText('파일을 보냈습니다')).toBeVisible({ timeout: 60_000 });
   await expect(pc.getByLabel('받은 파일').locator('li')).toHaveCount(2);
   await expect.poll(() => downloads.length).toBe(2);
   expect(names[0]).toMatch(/^scan-\d{8}-\d{6}\.pdf$/);
-  expect(names[1]).toMatch(/^scan-\d{8}-\d{6}-p01\.jpg$/);
+  expect(names[1]).toMatch(/^scan-\d{8}-\d{6}-01\.jpg$/);
   expect(downloads[0].subarray(0, 5).toString()).toBe('%PDF-');
   expect([...downloads[1].subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
-
-  // 연결은 이번 사용 동안 기억: 닫았다 다시 열면 바로 연결됨
-  await phone.getByRole('button', { name: '닫기' }).click();
-  await phone.getByRole('button', { name: /PC로 보내기/ }).click();
-  await expect(phone.getByText('PC에 연결됨')).toBeVisible();
 
   // PC 받기 페이지를 닫으면 폰에 이유가 뜬다
   await pc.close({ runBeforeUnload: true }); // 실제 탭 닫기처럼 pagehide가 돈다
@@ -185,15 +190,15 @@ test('보관함에서 여러 개 골라 PC로 보내고, 연결된 채로 파일
   const lib = await openSpace(phone, '기본');
   await renameDoc(phone, 0, '영수증 모음');
   await lib.getByRole('button', { name: '선택' }).click();
-  await expect(lib.getByRole('button', { name: /PC로 보내기/ })).toBeDisabled(); // 고르기 전
+  await expect(lib.getByRole('button', { name: /내보내기/ })).toBeDisabled(); // 고르기 전
   for (const box of await lib.getByRole('checkbox').all()) await box.check();
-  await lib.getByRole('button', { name: '고른 2개 PC로 보내기' }).click();
+  await lib.getByRole('button', { name: '고른 2개 내보내기' }).click();
+  await phone.getByRole('dialog', { name: '내보내기' }).getByRole('button', { name: /PC로 보내기/ }).click();
 
   const send = phone.getByRole('dialog', { name: 'PC로 보내기' });
   await send.getByLabel('연결 코드').fill(code);
   await send.getByRole('button', { name: '연결' }).click();
   await expect(send.getByText('PC에 연결됨 · 파일 2개')).toBeVisible({ timeout: 30_000 });
-  await expect(send.getByLabel('페이지 이미지(JPEG)도 보내기')).toHaveCount(0);
   await send.getByRole('button', { name: /^보내기/ }).click();
   await expect(send.getByText('2개 파일을 보냈습니다')).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => names.length).toBe(2);

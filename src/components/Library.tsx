@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_SPACE, deleteDocs, deleteSpace, docTime, listDocs, moveDocs, putDoc, putSpace, stripOriginals, usage, type Doc, type Space, type Usage } from '../store';
 import { ALLOWED } from '../transfer';
-import { docFile, DocSheet, fmtSize } from './DocSheet';
+import { DocSheet, fmtSize } from './DocSheet';
+import { editable, ExportSheet } from './Export';
+import { isQuality } from '../export';
 import { Icon } from './icons';
 import { SendToPc } from './SendToPc';
 import { Sheet } from './Sheet';
@@ -34,14 +36,12 @@ type Props = {
   onShoot: (space: Space) => void;
 };
 
-/** 쪽 사진을 갖고 있어 다시 고칠 수 있는 문서인가. 예전 버전에서 만든 PDF는 PDF만 있다. */
-const editable = (d: Doc) => !!d.pageIds?.length;
-
 type Sheets =
   | { kind: 'doc'; doc: Doc }
   | { kind: 'strip'; doc: Doc; bytes: number }
   | { kind: 'move'; docs: Doc[] }
   | { kind: 'delete'; docs: Doc[] }
+  | { kind: 'export'; docs: Doc[] }
   | { kind: 'space'; space: Space | null };
 
 const LONG_PRESS_MS = 450;
@@ -105,6 +105,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
 
   const space = spaces.find((s) => s.id === view) ?? null;
   const spaceOf = (d: Doc) => spaces.find((s) => s.id === d.spaceId) ?? spaces[0];
+  const qualityOf = (d: Doc) => { const q = spaceOf(d).quality; return isQuality(q) ? q : undefined; };
   const all = docs ?? [];
   const counts: Record<string, number> = {};
   for (const d of all) counts[spaceOf(d).id] = (counts[spaceOf(d).id] ?? 0) + 1;
@@ -336,7 +337,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
 
       {space && !q && (selecting ? (
         <footer className="library-tools select">
-          <button className="export-btn" disabled={!chosen.length} onClick={() => setSending(chosen.map(docFile))} aria-label={`고른 ${chosen.length}개 PC로 보내기`}><Icon name="pc" />PC로 보내기</button>
+          <button className="export-btn" disabled={!chosen.length} onClick={() => setSheet({ kind: 'export', docs: chosen })} aria-label={`고른 ${chosen.length}개 내보내기`}><Icon name="share" />내보내기</button>
           <button className="export-btn" disabled={!chosen.length || spaces.length < 2} onClick={() => setSheet({ kind: 'move', docs: chosen })} aria-label={`고른 ${chosen.length}개 옮기기`}><Icon name="move" />옮기기</button>
           <button className="export-btn danger" disabled={!chosen.length} onClick={() => setSheet({ kind: 'delete', docs: chosen })} aria-label={`고른 ${chosen.length}개 삭제`}><Icon name="trash" />삭제</button>
         </footer>
@@ -354,6 +355,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
           doc={sheetDoc}
           note={<><i className="dot" style={{ background: spaceOf(sheetDoc).color }} />{spaceOf(sheetDoc).name} · {fmtDate(docTime(sheetDoc))}</>}
           stream={stream}
+          spaceQuality={qualityOf(sheetDoc)}
           onRename={(name) => rename(sheetDoc, name)}
           onClose={() => setSheet(null)}
         >
@@ -381,6 +383,10 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
           )}
           <button className="sheet-btn danger" onClick={() => setSheet({ kind: 'delete', docs: [sheetDoc] })}>삭제</button>
         </DocSheet>
+      )}
+
+      {sheet?.kind === 'export' && (
+        <ExportSheet docs={sheet.docs} spaceQuality={qualityOf(sheet.docs[0])} onPc={(f) => { setSheet(null); setSending(f); }} onClose={() => setSheet(null)} />
       )}
 
       {sheet?.kind === 'move' && (

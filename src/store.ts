@@ -30,6 +30,7 @@ export type Space = {
   filter?: string; // 새로 찍는 쪽의 기본 필터 이름. 없으면 앱 기본값
   book?: boolean; // 이 공간을 고르면 바꿀 촬영 모드(책이면 true). 없으면 그대로
   prefix?: string; // 새 문서 이름 앞말. 없으면 공간 이름(기본 공간은 scan)
+  quality?: string; // 내보낼 때 기본 화질(high·normal·small). 없으면 설정의 기본값
 };
 
 /** 보관함의 문서: 만든 PDF와 그 쪽들. */

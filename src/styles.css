@@ -290,6 +290,12 @@ input { caret-color: var(--accent); }
 .export-btn .icon { width: 28px; height: 28px; color: var(--accent); }
 .export-btn:active { background: #2c2d32; }
 .export-btn.danger, .export-btn.danger .icon { color: var(--danger); }
+.export-btn:disabled { opacity: .5; }
+.export-opts .field { margin-bottom: 4px; }
+.export-opts .segment button, .storage .segment button { flex: 1; }
+.chips.qual { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0; }
+.chips.qual button { min-height: 52px; padding: 4px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.chips.qual small { font-size: 12px; font-weight: 450; opacity: .8; font-variant-numeric: tabular-nums; }
 
 /* 작업 공간: 목록 줄, 색 고르기, 기본값 */
 .space-list { list-style: none; display: grid; gap: 2px; }

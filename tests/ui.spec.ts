@@ -83,7 +83,7 @@ test('보관함: 공간 안에서 길게 눌러 고르기·삭제, 빈 화면에
   await page.mouse.down();
   await page.waitForTimeout(600);
   await page.mouse.up();
-  await expect(lib.getByRole('button', { name: '고른 1개 PC로 보내기' })).toBeEnabled();
+  await expect(lib.getByRole('button', { name: '고른 1개 내보내기' })).toBeEnabled();
   await expect(lib.getByRole('button', { name: '고른 1개 옮기기' })).toBeDisabled(); // 공간이 하나뿐이라 옮길 곳이 없다
   await lib.getByRole('button', { name: '고른 1개 삭제' }).click();
   const confirm = page.getByRole('dialog', { name: '문서 지우기' });

@@ -1,5 +1,6 @@
 // 설정: 앱 기본 필터, 저장 공간(쓴 용량·남은 공간·보관 방식 보기, 촬영 원본 지워 비우기).
 import { useEffect, useState } from 'react';
+import { loadExportOpts, QUALITIES, saveExportOpts, type ExportOpts } from '../export';
 import { FILTERS, type Filter } from '../scan/enhance';
 import { device, listDocs, stripOriginals, usage, type Device, type Usage } from '../store';
 import { fmtSize } from './DocSheet';
@@ -13,6 +14,8 @@ export function Settings({ filter, onFilter, onClose }: Props) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [ex, setEx] = useState(loadExportOpts);
+  const setExport = (p: Partial<ExportOpts>) => { const n = { ...ex, ...p }; saveExportOpts(n); setEx(n); };
 
   const measure = () => Promise.all([usage().then(setUsed, () => setNote('쓴 용량을 재지 못했습니다.')), device().then(setDev)]);
   useEffect(() => { measure(); }, []);
@@ -59,6 +62,21 @@ export function Settings({ filter, onFilter, onClose }: Props) {
           <button key={f.id} role="radio" aria-checked={filter === f.id} onClick={() => onFilter(f.id)}>{f.label}</button>
         ))}
       </div>
+      <section className="storage" aria-label="기본 내보내기">
+        <h3>기본 내보내기</h3>
+        <p className="sheet-note">내보낼 때 먼저 골라 둘 값이에요. 내보내기 시트에서 그때그때 바꿀 수 있어요 (작업 공간에 정해 둔 화질이 있으면 그쪽이 먼저)</p>
+        <div className="segment" role="radiogroup" aria-label="기본 형식">
+          <button role="radio" aria-checked={ex.format === 'pdf'} onClick={() => setExport({ format: 'pdf' })}>PDF</button>
+          <button role="radio" aria-checked={ex.format === 'jpg'} onClick={() => setExport({ format: 'jpg' })}>사진(JPEG)</button>
+        </div>
+        <div className="chips" role="radiogroup" aria-label="기본 화질">
+          {QUALITIES.map((q) => <button key={q.id} role="radio" aria-checked={ex.quality === q.id} onClick={() => setExport({ quality: q.id })}>{q.label}</button>)}
+        </div>
+        <div className="segment" role="radiogroup" aria-label="기본 용지">
+          <button role="radio" aria-checked={ex.paper === 'fit'} onClick={() => setExport({ paper: 'fit' })}>사진 비율 그대로</button>
+          <button role="radio" aria-checked={ex.paper === 'a4'} onClick={() => setExport({ paper: 'a4' })}>A4에 맞춤</button>
+        </div>
+      </section>
       <section className="storage" aria-label="저장 공간">
         <h3>저장 공간</h3>
         {used ? (

@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DataConnection, Peer } from 'peerjs';
 import { scan } from '../scan/client';
-import { listPages, type Doc } from '../store';
 import { loadPeer, MAX_BYTES, parseCode, PEER_OPTIONS, PEER_PREFIX, peerReady, reason, sendFile } from '../transfer';
 
 const KEY = 'os-pc';
@@ -51,16 +50,15 @@ async function connect(code: string): Promise<DataConnection> {
   return c;
 }
 
-/** files: 보낼 파일들. pagesOf: 이 문서의 쪽 JPEG도 보내기 선택지를 보인다(쪽을 갖고 있는 문서 하나를 보낼 때). */
-type Props = { files: File[]; pagesOf?: Doc; stream: MediaStream | null; onClose: () => void };
+/** files: 보낼 파일들 (내보내기에서 고른 형식·화질대로 만든 것, 또는 파일 앱에서 고른 것) */
+type Props = { files: File[]; stream: MediaStream | null; onClose: () => void };
 type Progress = { index: number; total: number; name: string; sent: number; size: number };
 
-export function SendToPc({ files: chosen, pagesOf, stream, onClose }: Props) {
+export function SendToPc({ files: chosen, stream, onClose }: Props) {
   const [connected, setConnected] = useState(() => !!conn?.open);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
-  const [images, setImages] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -146,14 +144,9 @@ export function SendToPc({ files: chosen, pagesOf, stream, onClose }: Props) {
     setError(null);
     setDone(null);
     try {
-      const files = [...chosen];
-      if (pagesOf && images) {
-        const base = chosen[0].name.replace(/\.pdf$/i, '');
-        const pages = await listPages(pagesOf);
-        pages.forEach((p, i) => files.push(new File([p.image], `${base}-p${String(i + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' })));
-      }
+      const files = chosen;
       const big = files.find((f) => f.size > MAX_BYTES);
-      if (big) throw new Error(`${big.name}이(가) 너무 큽니다 (${MAX_BYTES / 1024 / 1024}MB까지). 페이지 이미지로 나눠 보내 주세요.`);
+      if (big) throw new Error(`${big.name}이(가) 너무 큽니다 (${MAX_BYTES / 1024 / 1024}MB까지). 형식을 사진(JPEG)으로 바꾸거나 화질을 낮춰 보내 주세요.`);
       for (const [i, f] of files.entries()) {
         setProgress({ index: i, total: files.length, name: f.name, sent: 0, size: f.size });
         await sendFile(conn, f, (sent) => setProgress({ index: i, total: files.length, name: f.name, sent, size: f.size }));
@@ -192,12 +185,6 @@ export function SendToPc({ files: chosen, pagesOf, stream, onClose }: Props) {
             <p role="status">
               PC에 연결됨 · {chosen.length > 1 ? `파일 ${chosen.length}개` : chosen[0].name} ({(chosen.reduce((n, f) => n + f.size, 0) / 1e6).toFixed(1)}MB)
             </p>
-            {pagesOf && (
-              <label className="check">
-                <input type="checkbox" checked={images} onChange={(e) => setImages(e.target.checked)} disabled={!!progress} />
-                페이지 이미지(JPEG)도 보내기
-              </label>
-            )}
             {progress ? (
               <div className="send-progress" role="status">
                 <span>{progress.total > 1 ? `${progress.index + 1}/${progress.total} · ` : ''}보내는 중 {pct}%</span>
