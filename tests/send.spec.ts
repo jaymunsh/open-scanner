@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { DEV, fixture } from './helpers';
+import { DEV, expectPages, fixture } from './helpers';
 
 // PC로 보내기: 한 브라우저 안의 두 창(PC 받기 페이지, 폰 앱)을 실제 WebRTC로 잇는다.
 // 연결 중개에 PeerJS 공개 브로커를 쓰므로 인터넷이 필요하다.
@@ -23,7 +23,7 @@ async function phoneWithPdf(phone: Page) {
   await phone.goto(DEV);
   await phone.locator('input[type=file]').setInputFiles(fixture);
   await phone.getByRole('button', { name: '확인' }).click({ timeout: 30_000 });
-  await expect(phone.locator('.thumb')).toHaveCount(1);
+  await expectPages(phone, 1);
   await phone.getByRole('button', { name: /PDF 저장/ }).click();
   await phone.getByRole('button', { name: /PC로 보내기/ }).click();
 }
@@ -178,6 +178,7 @@ test('보관함에서 여러 개 골라 PC로 보내고, 연결된 채로 파일
   const lib = phone.getByRole('dialog', { name: '보관함' });
   await lib.getByRole('button', { name: / 이름 바꾸기$/ }).first().click();
   await expect(lib.getByRole('button', { name: /PC로 보내기/ })).toBeDisabled();
+  await lib.getByRole('button', { name: '선택' }).click();
   for (const box of await lib.getByRole('checkbox').all()) await box.check();
   await lib.getByRole('button', { name: /PC로 보내기 \(2개\)/ }).click();
 

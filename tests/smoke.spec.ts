@@ -1,22 +1,22 @@
 import { expect, test } from '@playwright/test';
-import { A4, DEV, fixture, inspectPage, PREVIEW } from './helpers';
+import { A4, DEV, expectPages, fixture, inspectPage, openPage, PREVIEW } from './helpers';
 import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 
 test('촬영 → 모서리 맞추기 → 썸네일, 새로고침 후에도 남고 삭제된다', async ({ page }) => {
   await page.goto(DEV);
-  const thumbs = page.locator('.thumb');
   await expect(page.getByRole('button', { name: '촬영' })).toBeEnabled();
   await page.getByRole('button', { name: '촬영' }).click();
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible();
   await expect(page.getByRole('radio', { name: '선명' })).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(thumbs).toHaveCount(1);
+  await expectPages(page, 1);
   await page.reload();
-  await expect(thumbs).toHaveCount(1);
-  await thumbs.first().click();
+  await expectPages(page, 1);
+  await openPage(page, 0);
   await page.getByRole('button', { name: '삭제' }).click();
-  await expect(thumbs).toHaveCount(0);
+  await expectPages(page, 0);
+  await expect(page.locator('.page-view')).toHaveCount(0); // 마지막 쪽을 지우면 검토 화면이 닫힌다
 });
 
 test('사진 → 문서를 찾아 A4 비율로 펴고, 선명 필터가 그림자를 지운다', async ({ page }) => {
@@ -24,7 +24,7 @@ test('사진 → 문서를 찾아 A4 비율로 펴고, 선명 필터가 그림�
   await page.locator('input[type=file]').setInputFiles(fixture);
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: '확인' }).click();
-  await page.locator('.thumb').first().click();
+  await openPage(page, 0);
   const sharp = await inspectPage(page);
   console.log('선명', sharp);
   expect(Math.abs(sharp.w / sharp.h - A4)).toBeLessThan(0.02);
@@ -32,7 +32,7 @@ test('사진 → 문서를 찾아 A4 비율로 펴고, 선명 필터가 그림�
   expect(Math.abs(sharp.left - sharp.right)).toBeLessThan(15);
 
   // 다시 보정: 원본 필터면 그림자가 그대로 남아야 한다 (원본·설정이 보관됐는지)
-  await page.getByRole('button', { name: '모서리·필터 다시' }).click();
+  await page.getByRole('button', { name: '자르기' }).click();
   await page.getByRole('radio', { name: '원본' }).click();
   await page.getByRole('button', { name: '확인' }).click();
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeHidden();
@@ -40,7 +40,7 @@ test('사진 → 문서를 찾아 A4 비율로 펴고, 선명 필터가 그림�
   console.log('원본', original);
   expect(original.right - original.left).toBeGreaterThan(40);
 
-  await page.getByRole('button', { name: '모서리·필터 다시' }).click();
+  await page.getByRole('button', { name: '자르기' }).click();
   await page.getByRole('radio', { name: '흑백' }).click();
   await page.getByRole('button', { name: '확인' }).click();
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeHidden();
@@ -95,19 +95,20 @@ test('빌드본 전체 흐름 (오프라인): 문서 + 펼친 책 → 3쪽 PDF',
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.logo')).toHaveText('Open Scanner');
-  const thumbs = page.locator('.thumb');
   // 1쪽: 비스듬히 찍은 A4 문서
   await page.locator('input[type=file]').setInputFiles(fixture);
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(thumbs).toHaveCount(1, { timeout: 20_000 });
+  await expectPages(page, 1, 20_000);
   // 2~3쪽: 펼친 책 → 두 쪽으로 나눠 휜 페이지 펴기
   await page.getByRole('button', { name: '책' }).click();
   await page.locator('input[type=file]').setInputFiles('tests/fixtures/book-gentle.jpg');
   // 수직선은 상자 폭이 0이라 toBeVisible 대신 존재만 본다
   await expect(page.locator('.editor line.split')).toHaveCount(1, { timeout: 20_000 });
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  await expectPages(page, 3, 30_000);
+  await openPage(page, 0);
   await expect(page.locator('.thumb .warn')).toHaveCount(0);
+  await page.getByRole('button', { name: '닫기' }).click();
   // PDF (pdf-lib도 오프라인 캐시에서)
   await page.getByRole('button', { name: /PDF 저장/ }).click();
   await expect(page.getByRole('dialog', { name: 'PDF 준비됨' })).toContainText('3쪽');
@@ -126,18 +127,17 @@ test('PDF: 페이지 순서를 바꾸고, 사진 비율 그대로 PDF로 저장�
   // 1쪽: 카메라(16:9 가상 화면, 사각형 없음 → 거의 전체), 2쪽: A4 문서 사진
   await page.getByRole('button', { name: '촬영' }).click();
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(page.locator('.thumb')).toHaveCount(1);
+  await expectPages(page, 1);
   await page.locator('input[type=file]').setInputFiles(fixture);
   await page.getByRole('button', { name: '확인' }).click();
-  const thumbs = page.locator('.thumb');
-  await expect(thumbs).toHaveCount(2);
+  await expectPages(page, 2);
 
   // 순서 바꾸기: 1쪽을 뒤로 → 새로고침해도 A4 문서가 1쪽
-  await thumbs.first().click();
+  await openPage(page, 0);
   await page.getByRole('button', { name: '뒤로 옮기기' }).click();
   await expect(page.locator('.header-title')).toHaveText('2 / 2');
   await page.reload();
-  await thumbs.first().click();
+  await openPage(page, 0);
   const first = await inspectPage(page);
   expect(Math.abs(first.w / first.h - A4)).toBeLessThan(0.02);
   await page.getByRole('button', { name: '닫기' }).click();
@@ -156,7 +156,7 @@ test('PDF: 페이지 순서를 바꾸고, 사진 비율 그대로 PDF로 저장�
 
   page.once('dialog', (d) => d.accept());
   await page.getByRole('button', { name: '모두 지우고 새로 시작' }).click();
-  await expect(thumbs).toHaveCount(0);
+  await expectPages(page, 0);
 });
 
 test('여러 장 불러오기: 한 장씩 확인 또는 자동 보정을 고른다', async ({ page }) => {
@@ -168,12 +168,12 @@ test('여러 장 불러오기: 한 장씩 확인 또는 자동 보정을 고른�
   await page.getByRole('button', { name: '확인' }).click();
   await expect(page.getByRole('button', { name: '취소' })).toBeVisible(); // 마지막 장
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(page.locator('.thumb')).toHaveCount(2);
+  await expectPages(page, 2);
 
   await input.setInputFiles([fixture, fixture]);
   await expect(page.getByRole('dialog', { name: '여러 장 불러오기' })).toContainText('목록에서');
   await page.getByRole('button', { name: /자동으로 보정/ }).click();
-  await expect(page.locator('.thumb')).toHaveCount(4, { timeout: 20_000 });
+  await expectPages(page, 4, 20_000);
 });
 
 test('겹쳐 찍기 정렬: 조금 밀리거나 돈 프레임은 쓰고, 전혀 다른 프레임은 버린다', async ({ page }) => {
@@ -226,15 +226,14 @@ test('책 모드: 펼친 책을 두 쪽으로 나눠 펴고, 나누는 선을 �
   expect(await line.getAttribute('x2')).not.toBe(before);
 
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(page.locator('.thumb')).toHaveCount(2, { timeout: 20_000 });
-  await expect(page.locator('.thumb .warn')).toHaveCount(0);
+  await expectPages(page, 2, 20_000);
   for (const i of [0, 1]) {
-    await page.locator('.thumb').nth(i).click();
+    await openPage(page, i);
     const p = await inspectPage(page);
     expect(p.h / p.w, `${i + 1}쪽은 세로 페이지`).toBeGreaterThan(1.2);
     await expect(page.locator('.page-note')).toHaveCount(0);
-    await page.getByRole('button', { name: '닫기' }).click();
   }
+  await expect(page.locator('.thumb .warn')).toHaveCount(0);
 });
 
 test('책 모드: 글줄이 없으면 펴기 실패를 표시하고 원근 보정만 쓴다', async ({ page }) => {
@@ -242,8 +241,8 @@ test('책 모드: 글줄이 없으면 펴기 실패를 표시하고 원근 보�
   await page.getByRole('button', { name: '책' }).click();
   await page.getByRole('button', { name: '촬영' }).click(); // 가상 카메라 화면에는 글자가 없다
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(page.locator('.thumb')).toHaveCount(2, { timeout: 20_000 });
+  await expectPages(page, 2, 20_000);
+  await openPage(page, 0);
   await expect(page.locator('.thumb .warn')).toHaveCount(2);
-  await page.locator('.thumb').first().click();
   await expect(page.locator('.page-note')).toContainText('휜 페이지 펴기 실패');
 });

@@ -31,3 +31,20 @@ export function toJpeg(c: HTMLCanvasElement, quality = 0.92): Promise<Blob> {
   return new Promise((res, rej) =>
     c.toBlob((b) => (b ? res(b) : rej(new Error('이미지 저장에 실패했습니다'))), 'image/jpeg', quality));
 }
+
+/** JPEG를 시계 방향으로 quarter×90° 돌린다 (검토 화면의 회전). */
+export async function rotateJpeg(blob: Blob, quarter: number, quality = 0.92): Promise<Blob> {
+  const q = ((quarter % 4) + 4) % 4;
+  if (!q) return blob;
+  const img = await loadImageFile(blob);
+  const swap = q % 2 === 1;
+  const c = document.createElement('canvas');
+  c.width = swap ? img.height : img.width;
+  c.height = swap ? img.width : img.height;
+  const g = c.getContext('2d')!;
+  g.translate(c.width / 2, c.height / 2);
+  g.rotate((q * Math.PI) / 2);
+  g.drawImage(img, -img.width / 2, -img.height / 2);
+  if ('close' in img) img.close();
+  return toJpeg(c, quality);
+}

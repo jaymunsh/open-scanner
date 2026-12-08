@@ -15,10 +15,11 @@ export type Page = {
   filter?: Filter;
   dewarp?: boolean; // 휜 페이지 펴기를 켰나 (책 모드)
   dewarpFail?: string; // 펴기에 실패해 원근 보정만 쓴 이유
+  rotate?: number; // 검토 화면에서 돌린 횟수 (시계 방향 90° 단위). 다시 보정해도 유지
 };
 
 /** 보관함: 만든 PDF. 페이지를 지우고 새로 찍어도 남는다. */
-export type Doc = { id: string; name: string; createdAt: number; pages: number; size: number; blob: Blob };
+export type Doc = { id: string; name: string; createdAt: number; pages: number; size: number; blob: Blob; thumb?: Blob /* 첫 쪽 */ };
 
 const STORE = 'pages';
 const DOCS = 'docs';

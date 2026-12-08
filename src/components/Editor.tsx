@@ -70,7 +70,7 @@ export function Editor({ image, quad: initial, filter: initialFilter, split: ini
     c.width = c.height = LOUPE_PX;
     g.fillStyle = '#000'; g.fillRect(0, 0, LOUPE_PX, LOUPE_PX);
     g.drawImage(d, p.x - half, p.y - half, half * 2, half * 2, 0, 0, LOUPE_PX, LOUPE_PX);
-    g.strokeStyle = '#2ecc71'; g.lineWidth = 1.5;
+    g.strokeStyle = '#c6f36b'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(LOUPE_PX / 2, 0); g.lineTo(LOUPE_PX / 2, LOUPE_PX);
     g.moveTo(0, LOUPE_PX / 2); g.lineTo(LOUPE_PX, LOUPE_PX / 2); g.stroke();
   }

@@ -1,5 +1,5 @@
 // izi-filter src/camera/useCamera.ts에서 가져와 후면 카메라 전용으로 줄였다.
-// 전면 전환·셀피 줌 보관·렌즈 세기·플래시는 뺐다.
+// 전면 전환·셀피 줌 보관·렌즈 세기는 뺐다. 플래시(손전등)는 기기가 지원할 때만.
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export function useCamera() {
@@ -8,6 +8,8 @@ export function useCamera() {
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const [torch, setTorchState] = useState<boolean | null>(null); // null: 지원 안 함
+  const trackRef = useRef<MediaStreamTrack | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -32,6 +34,10 @@ export function useCamera() {
           audio: false,
         });
         if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        const track = stream.getVideoTracks()[0];
+        trackRef.current = track ?? null;
+        const caps = (track?.getCapabilities?.() ?? {}) as { torch?: boolean };
+        setTorchState(caps.torch ? false : null);
         const v = videoRef.current;
         if (v) {
           v.srcObject = stream;
@@ -72,5 +78,12 @@ export function useCamera() {
     setReady(true);
   }, []);
 
-  return { videoRef, ready, error, size, onLoaded };
+  const setTorch = useCallback(async (on: boolean) => {
+    try {
+      await trackRef.current?.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] });
+      setTorchState(on);
+    } catch { setTorchState(null); }
+  }, []);
+
+  return { videoRef, ready, error, size, onLoaded, torch, setTorch };
 }

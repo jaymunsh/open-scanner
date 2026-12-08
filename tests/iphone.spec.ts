@@ -68,6 +68,7 @@ test('webkit: 세로 카메라에서 실시간 초록 사각형이 뜨고 상태
   const b = await playwright.webkit.launch();
   try {
     const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
+    await ctx.addInitScript(() => localStorage.setItem('os-onboarded', '1'));
     // WebKit 가상 카메라 대신 장면을 그린 canvas 스트림을 카메라로 준다
     await ctx.addInitScript(([W, H, paper, draw]) => {
       navigator.mediaDevices.getUserMedia = async () => {

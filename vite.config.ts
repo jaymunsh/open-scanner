@@ -26,7 +26,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/*.png'],
+      includeAssets: ['icons/*.png', 'icons/favicon.svg'],
       workbox: {
         // OpenCV.js(약 10MB)는 설치 때 받지 않고, 처음 쓸 때 받아 캐시한다.
         globIgnores: ['wasm/**', 'lab.html'],
@@ -41,10 +41,10 @@ export default defineConfig({
       manifest: {
         name: 'Open Scanner',
         short_name: 'Open Scanner',
-        description: '문서·책 스캔 PDF PWA',
+        description: '문서·책을 찍어 반듯하게 펴고 PDF로 만드는 스캐너',
         lang: 'ko',
-        theme_color: '#000000',
-        background_color: '#000000',
+        theme_color: '#0c0d0f',
+        background_color: '#0c0d0f',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '.',

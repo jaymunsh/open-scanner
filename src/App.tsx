@@ -2,15 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { grabFrames } from './camera/grab';
 import { useCamera } from './camera/useCamera';
 import { Editor } from './components/Editor';
+import { Icon } from './components/icons';
 import { Library } from './components/Library';
+import { Onboarding, useOnboarding } from './components/Onboarding';
 import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
 import { defaultQuad, splitQuad, tooTilted, type Point, type Quad, type Split } from './scan/detect';
-import type { Filter } from './scan/enhance';
+import { FILTERS, type Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import { useLiveQuad, type DetectStatus } from './scan/useLiveQuad';
 import { makePdf } from './pdf';
-import { addPage, clearPages, deletePage, getPage, listPages, putDoc, type Page } from './store';
+import { addPage, clearPages, deletePage, getPage, listPages, putDoc, type Doc, type Page } from './store';
+import { rotateJpeg } from './utils/image';
 import { canShareFile, downloadFile, shareFile, timestampName } from './utils/share';
 
 const STACK_FRAMES = 4; // 겹쳐 찍기 장수. ponytail: iPhone에서 느리거나 메모리가 부족하면 3으로
@@ -19,7 +22,7 @@ type Thumb = { id: string; url: string; warn?: boolean };
 /** 모서리 맞추기 중인 사진. id가 있으면 이미 저장된 페이지를 다시 보정하는 중. */
 type Editing = {
   original: Blob; width: number; height: number; quad: Quad; filter: Filter;
-  id?: string; createdAt?: number; fromFile?: boolean;
+  id?: string; createdAt?: number; fromFile?: boolean; rotate?: number;
   split?: Split | null; // 책: 두 쪽 나누는 선
   dewarp?: boolean; // 책: 휜 페이지 펴기 (undefined면 스위치 숨김)
 };
@@ -31,14 +34,16 @@ const midSplit = (q: Quad): Split => [mid(q[0], q[1]), mid(q[3], q[2])];
 let lastOrder = 0;
 const nextOrder = () => (lastOrder = Math.max(Date.now(), lastOrder + 1));
 
-/** 원근 보정 + 필터(Worker) → 저장. 원본과 설정도 남겨 나중에 다시 보정할 수 있게 한다. */
-async function processAndSave(e: { original: Blob; id?: string; createdAt?: number }, quad: Quad, filter: Filter, dewarp?: boolean): Promise<Page> {
+/** 원근 보정 + 필터(Worker) → (돌려 둔 페이지면 다시 돌려) 저장. 원본과 설정도 남겨 나중에 다시 보정할 수 있게 한다. */
+async function processAndSave(e: { original: Blob; id?: string; createdAt?: number; rotate?: number }, quad: Quad, filter: Filter, dewarp?: boolean): Promise<Page> {
   const r = await scan.process(e.original, quad, filter, !!dewarp);
+  const q = e.rotate ?? 0;
   const page: Page = {
     id: e.id ?? crypto.randomUUID(),
     createdAt: e.createdAt ?? nextOrder(),
-    width: r.width, height: r.height, image: r.image, thumb: r.thumb,
-    original: e.original, quad, filter, dewarp, dewarpFail: r.dewarpFail,
+    width: q % 2 ? r.height : r.width, height: q % 2 ? r.width : r.height,
+    image: await rotateJpeg(r.image, q), thumb: await rotateJpeg(r.thumb, q, 0.8),
+    original: e.original, quad, filter, dewarp, dewarpFail: r.dewarpFail, rotate: q || undefined,
   };
   await addPage(page);
   navigator.storage?.persist?.().catch(() => {});
@@ -46,47 +51,58 @@ async function processAndSave(e: { original: Blob; id?: string; createdAt?: numb
 }
 
 /** 브라우저에 남겨 두는 켜기/끄기 설정. 저장이 막혀 있어도 동작한다. */
-function useToggle(key: string, initial: boolean) {
+function useSetting(key: string, initial: boolean) {
   const [v, setV] = useState(() => {
     try { const s = localStorage.getItem(key); return s === null ? initial : s === '1'; } catch { return initial; }
   });
-  const toggle = () => setV((x) => {
-    try { localStorage.setItem(key, x ? '0' : '1'); } catch { /* 저장 불가: 이번 실행에만 적용 */ }
-    return !x;
-  });
-  return [v, toggle] as const;
+  const set = (x: boolean) => {
+    try { localStorage.setItem(key, x ? '1' : '0'); } catch { /* 저장 불가: 이번 실행에만 적용 */ }
+    setV(x);
+  };
+  return [v, set] as const;
 }
 
 const AUTO_HINT: Record<AutoState, string> = {
   off: '',
-  searching: '문서를 화면에 비춰 주세요',
-  holding: '가만히 들고 계세요…',
-  waiting: '찍었습니다 · 다음 장으로 바꿔 주세요',
+  searching: '문서를 비춰 주세요',
+  holding: '그대로 멈춰 주세요',
+  waiting: '찍었어요 · 다음 장으로 넘겨 주세요',
 };
 
+/** 인식 상태: 정상일 때는 점 하나만 보이고 글자는 화면 읽기용으로만 둔다 */
 const DETECT_TEXT = (s: DetectStatus) =>
-  s.kind === 'loading' ? '인식 준비 중(OpenCV 불러오는 중)' : s.kind === 'running' ? (s.main ? '인식 중(화면 스레드)' : '인식 중') : '';
+  s.kind === 'loading' ? '인식 준비 중' : s.kind === 'running' ? (s.main ? '인식 중(화면 스레드)' : '인식 중') : '';
+
+/** 파일 이름으로 못 쓰는 글자를 뺀다 */
+const cleanName = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.pdf$/i, '');
 
 export default function App() {
-  const { videoRef, ready, error, size, onLoaded } = useCamera();
+  const { videoRef, ready, error, size, onLoaded, torch, setTorch } = useCamera();
   const [editing, setEditing] = useState<Editing | null>(null);
   const [queue, setQueue] = useState<File[]>([]); // 한 장씩 확인할 남은 사진
   const [importing, setImporting] = useState<File[] | null>(null); // 여러 장 불러오기 방법 고르는 중
   const [viewing, setViewing] = useState<{ id: string; url: string; index: number; note?: string } | null>(null);
-  const [pdf, setPdf] = useState<{ file: File; pages: number; kept: boolean } | null>(null);
+  const [tool, setTool] = useState<'filter' | null>(null); // 검토 화면에서 펼친 도구
+  const [pdf, setPdf] = useState<{ blob: Blob; name: string; pages: number; doc: Doc | null } | null>(null);
+  const [pdfName, setPdfName] = useState('');
   const [library, setLibrary] = useState(false);
   const [sendPc, setSendPc] = useState(false);
-  const [auto, toggleAuto] = useToggle('os-auto', false);
-  const [multi, toggleMulti] = useToggle('os-multi', false);
-  const [book, toggleBook] = useToggle('os-book', false);
-  const overlay = !!(editing || viewing || importing || pdf || library);
+  const [auto, setAuto] = useSetting('os-auto', false);
+  const [multi, setMulti] = useSetting('os-multi', false);
+  const [book, setBook] = useSetting('os-book', false);
+  const [onboarding, finishOnboarding] = useOnboarding();
+  const overlay = !!(editing || viewing || importing || pdf || library || onboarding);
   const { quad: liveQuad, motion, status: detect, retry: retryDetect } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [shots, setShots] = useState(0); // 셔터 번쩍임 다시 그리기용
   const fileRef = useRef<HTMLInputElement>(null);
-  const stripRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLButtonElement>(null);
+  const viewerRef = useRef<HTMLElement>(null);
+  const reviewStripRef = useRef<HTMLDivElement>(null);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     listPages()
@@ -108,21 +124,39 @@ export default function App() {
     try { await fn(); } catch { setMessage(fail); } finally { busyRef.current = false; setBusy(false); }
   }
 
+  /** 새 페이지가 카메라 화면 가운데에서 셔터 옆 더미로 날아간다. */
+  function fly(url: string) {
+    const to = stackRef.current?.getBoundingClientRect(), from = viewerRef.current?.getBoundingClientRect();
+    if (!to || !from || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const img = document.createElement('img');
+    img.src = url;
+    img.className = 'fly';
+    const w = from.width * 0.55, h = w * 1.3;
+    Object.assign(img.style, { left: `${from.left + (from.width - w) / 2}px`, top: `${from.top + (from.height - h) / 2}px`, width: `${w}px`, height: `${h}px` });
+    document.body.appendChild(img);
+    const dx = to.left + to.width / 2 - (from.left + from.width / 2), dy = to.top + to.height / 2 - (from.top + from.height / 2);
+    const k = to.width / w;
+    img.animate(
+      [{ transform: 'none', opacity: 1 }, { transform: `translate(${dx}px, ${dy}px) scale(${k}) rotate(-6deg)`, opacity: 0.9 }],
+      { duration: 480, easing: 'cubic-bezier(.2,.8,.2,1)' },
+    ).finished.finally(() => img.remove());
+  }
+
   function showThumb(p: Page) {
     const t: Thumb = { id: p.id, url: URL.createObjectURL(p.thumb), warn: !!p.dewarpFail };
-    if (p.dewarpFail) setMessage(`휜 페이지 펴기 실패(${p.dewarpFail}) · 원근 보정만 적용했습니다`);
+    if (p.dewarpFail) setMessage(`휜 페이지 펴기 실패(${p.dewarpFail}) · 원근 보정만 했어요`);
     setThumbs((ts) => {
       const i = ts.findIndex((x) => x.id === p.id);
-      if (i < 0) return [...ts, t];
+      if (i < 0) { if (!viewing) fly(t.url); return [...ts, t]; }
       URL.revokeObjectURL(ts[i].url);
       return ts.map((x, j) => (j === i ? t : x));
     });
-    requestAnimationFrame(() => stripRef.current?.scrollTo({ left: 1e6, behavior: 'smooth' }));
   }
 
   async function capture() {
+    setShots((n) => n + 1);
     const r = await scan.capture(await grabFrames(videoRef.current!, multi ? STACK_FRAMES : 1), book);
-    if (multi) setMessage(r.used > 1 ? `겹쳐 찍기: ${r.total}장 중 ${r.used}장 사용` : '흔들림이 커서 한 장만 사용했습니다');
+    if (multi) setMessage(r.used > 1 ? `겹쳐 찍기: ${r.total}장 중 ${r.used}장 사용` : '흔들림이 커서 한 장만 썼어요');
     return r;
   }
 
@@ -130,7 +164,7 @@ export default function App() {
     if (!ready) return;
     const r = await capture();
     setEditing(editingFor(r, r.original, false));
-  }, '촬영에 실패했습니다.');
+  }, '촬영하지 못했습니다.');
 
   /** 찾은 결과로 모서리 맞추기 상태를 만든다. 책 모드면 나누는 선과 펴기를 켠다. */
   function editingFor(r: { width: number; height: number; quad: Quad | null; split: Split | null }, original: Blob, fromFile: boolean): Editing {
@@ -147,13 +181,13 @@ export default function App() {
     for (const q of quads) showThumb(await processAndSave({ original }, q, 'sharp', book || undefined));
   }
 
-  // 자동 촬영은 모서리 확인 없이 바로 보정해 추가한다. 어긋나면 페이지 보기에서 고친다.
+  // 자동 촬영은 모서리 확인 없이 바로 보정해 추가한다. 어긋나면 검토 화면에서 고친다.
   const autoShoot = () => exclusive(async () => {
     if (!ready || overlay) return;
     const r = await capture();
-    if (!r.quad) { setMessage('문서를 놓쳤습니다. 다시 맞춰 주세요.'); return; }
+    if (!r.quad) { setMessage('문서를 놓쳤어요. 다시 비춰 주세요.'); return; }
     await saveAuto(r.original, r.quad, r.split);
-  }, '자동 촬영에 실패했습니다.');
+  }, '자동 촬영하지 못했습니다.');
   const autoState = useAutoCapture(liveQuad, size, auto && ready && !overlay, motion, autoShoot);
 
   async function editFile(f: File) {
@@ -182,7 +216,7 @@ export default function App() {
       if (!r.quad) missed++;
       await saveAuto(f, r.quad ?? defaultQuad(r.width, r.height, 0), r.split);
     }
-    setMessage(missed ? `${list.length}장 추가 · ${missed}장은 문서를 못 찾아 사진 전체를 썼습니다` : `${list.length}장 추가했습니다`);
+    setMessage(missed ? `${list.length}장 추가 · ${missed}장은 문서를 못 찾아 사진 전체를 썼어요` : `${list.length}장 추가했어요`);
   }, '사진을 불러오지 못했습니다.');
 
   /** 모서리 맞추기를 닫고, 한 장씩 확인 중이면 다음 사진을 연다. 그사이 다른 편집이 열렸으면 그대로 둔다. */
@@ -193,6 +227,15 @@ export default function App() {
     else setEditing((cur) => (cur === done ? null : cur));
   }
 
+  /** 검토 중인 페이지 이미지를 새 결과로 바꾼다 */
+  function refreshViewing(page: Page) {
+    setViewing((v) => {
+      if (v?.id !== page.id) return v;
+      URL.revokeObjectURL(v.url);
+      return { ...v, url: URL.createObjectURL(page.image), note: page.dewarpFail };
+    });
+  }
+
   async function confirmEdit(quad: Quad, filter: Filter, opts: { split: Split | null; dewarp: boolean }) {
     if (!editing) return;
     const dewarp = editing.dewarp === undefined ? undefined : opts.dewarp;
@@ -201,40 +244,67 @@ export default function App() {
       for (const q of quads) {
         const page = await processAndSave(editing, q, filter, dewarp);
         showThumb(page);
-        if (viewing?.id === page.id) {
-          URL.revokeObjectURL(viewing.url);
-          setViewing({ ...viewing, url: URL.createObjectURL(page.image), note: page.dewarpFail });
-        }
+        refreshViewing(page);
       }
       await nextEdit(editing);
     } catch {
-      setMessage('보정에 실패했습니다.');
+      setMessage('보정하지 못했습니다.');
     }
   }
 
   async function open(index: number) {
     const page = await getPage(thumbs[index].id);
-    if (page) setViewing({ id: page.id, index, url: URL.createObjectURL(page.image), note: page.dewarpFail });
+    if (!page) return;
+    setViewing((v) => {
+      if (v) URL.revokeObjectURL(v.url);
+      return { id: page.id, index, url: URL.createObjectURL(page.image), note: page.dewarpFail };
+    });
+    requestAnimationFrame(() => reviewStripRef.current?.children[index]?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }));
   }
 
   function close() {
     if (viewing) URL.revokeObjectURL(viewing.url);
     setViewing(null);
+    setTool(null);
   }
 
   async function reedit() {
     if (!viewing) return;
+    setTool(null);
     const page = await getPage(viewing.id);
     if (!page) return;
     const original = page.original ?? page.image;
     // M1에서 찍은 페이지는 원본이 따로 없다: 결과 이미지 전체를 원본으로 쓴다.
     const { width: w, height: h } = page.original ? await scan.find(original) : page;
     setEditing({
-      original, width: w, height: h, id: page.id, createdAt: page.createdAt,
+      original, width: w, height: h, id: page.id, createdAt: page.createdAt, rotate: page.original ? page.rotate : 0,
       quad: page.quad ?? defaultQuad(w, h, 0), filter: page.filter ?? 'original',
       dewarp: page.dewarp ?? (book ? false : undefined),
     });
   }
+
+  /** 검토 화면: 필터만 바꿔 다시 보정 (모서리는 그대로) */
+  const refilter = (filter: Filter) => exclusive(async () => {
+    if (!viewing) return;
+    const page = await getPage(viewing.id);
+    if (!page?.original || !page.quad || page.filter === filter) return;
+    const n = await processAndSave({ ...page, original: page.original }, page.quad, filter, page.dewarp);
+    showThumb(n);
+    refreshViewing(n);
+  }, '필터를 바꾸지 못했습니다.');
+
+  const rotate = () => exclusive(async () => {
+    if (!viewing) return;
+    const page = await getPage(viewing.id);
+    if (!page) return;
+    const n: Page = {
+      ...page, width: page.height, height: page.width, rotate: ((page.rotate ?? 0) + 1) % 4,
+      image: await rotateJpeg(page.image, 1), thumb: await rotateJpeg(page.thumb, 1, 0.8),
+    };
+    await addPage(n);
+    showThumb(n);
+    refreshViewing(n);
+  }, '돌리지 못했습니다.');
 
   async function move(dir: -1 | 1) {
     if (!viewing) return;
@@ -251,52 +321,114 @@ export default function App() {
 
   async function remove() {
     if (!viewing) return;
-    await deletePage(viewing.id);
-    setThumbs((ts) => ts.filter((t) => {
-      if (t.id === viewing.id) URL.revokeObjectURL(t.url);
-      return t.id !== viewing.id;
-    }));
-    close();
+    const { id, index } = viewing;
+    await deletePage(id);
+    const rest = thumbs.filter((t) => {
+      if (t.id === id) URL.revokeObjectURL(t.url);
+      return t.id !== id;
+    });
+    setThumbs(rest);
+    if (!rest.length) return close();
+    const k = Math.min(index, rest.length - 1);
+    const page = await getPage(rest[k].id);
+    if (!page) return close();
+    URL.revokeObjectURL(viewing.url);
+    setViewing({ id: page.id, index: k, url: URL.createObjectURL(page.image), note: page.dewarpFail });
   }
 
   const savePdf = () => exclusive(async () => {
     setMessage('PDF 만드는 중…');
     const pages = await listPages();
     const blob = await makePdf(pages);
-    const file = new File([blob], timestampName('pdf'), { type: 'application/pdf' });
+    const name = timestampName('pdf').replace(/\.pdf$/, '');
+    const doc: Doc = { id: crypto.randomUUID(), name, createdAt: Date.now(), pages: pages.length, size: blob.size, blob, thumb: pages[0]?.thumb };
     // 보관함에 남긴다. 저장 공간이 모자라 실패해도 공유·저장은 그대로 할 수 있다.
-    const kept = await putDoc({ id: crypto.randomUUID(), name: file.name.replace(/\.pdf$/, ''), createdAt: Date.now(), pages: pages.length, size: blob.size, blob })
-      .then(() => true, () => false);
+    const kept = await putDoc(doc).then(() => true, () => false);
     navigator.storage?.persist?.().catch(() => {});
     setMessage(null);
-    setPdf({ file, pages: pages.length, kept });
+    close();
+    setPdfName(name);
+    setPdf({ blob, name, pages: pages.length, doc: kept ? doc : null });
   }, 'PDF를 만들지 못했습니다.');
 
-  async function share() {
+  /** 이름 칸을 떠나면 확정: 보관함 이름도 같이 바꾼다 */
+  async function commitName() {
     if (!pdf) return;
-    const r = await shareFile(pdf.file);
+    const name = cleanName(pdfName) || pdf.name;
+    setPdfName(name);
+    if (name === pdf.name) return;
+    setPdf({ ...pdf, name, doc: pdf.doc && { ...pdf.doc, name } });
+    if (pdf.doc) await putDoc({ ...pdf.doc, name }).catch(() => setMessage('보관함 이름을 바꾸지 못했습니다.'));
+  }
+  const pdfFile = pdf && new File([pdf.blob], `${cleanName(pdfName) || pdf.name}.pdf`, { type: 'application/pdf' });
+
+  async function share() {
+    if (!pdfFile) return;
+    const r = await shareFile(pdfFile);
     if (r === 'failed') setMessage('공유하지 못했습니다. 기기에 저장을 눌러 주세요.');
   }
 
   async function startOver() {
-    if (!confirm(`찍은 ${thumbs.length}쪽을 모두 지울까요? 되돌릴 수 없습니다.`)) return;
+    if (!confirm(`찍은 ${thumbs.length}쪽을 모두 지울까요? 보관함의 PDF는 남습니다.`)) return;
     await clearPages();
     thumbs.forEach((t) => URL.revokeObjectURL(t.url));
     setThumbs([]);
     setPdf(null);
   }
 
+  /** 카메라 화면을 옆으로 밀어 문서 ↔ 책 */
+  function onSwipeEnd(e: React.PointerEvent) {
+    const s = swipe.current;
+    swipe.current = null;
+    if (!s) return;
+    const dx = e.clientX - s.x, dy = e.clientY - s.y;
+    if (Math.abs(dx) > 60 && Math.abs(dy) < 50) setBook(dx < 0);
+  }
+
+  /** 검토 화면을 옆으로 밀어 앞뒤 페이지 */
+  function onPagerEnd(e: React.PointerEvent) {
+    const s = swipe.current;
+    swipe.current = null;
+    if (!s || !viewing) return;
+    const dx = e.clientX - s.x, dy = e.clientY - s.y;
+    if (Math.abs(dx) < 50 || Math.abs(dy) > 60) return;
+    const j = viewing.index + (dx < 0 ? 1 : -1);
+    if (j >= 0 && j < thumbs.length) open(j);
+  }
+
+  const tilted = !!liveQuad && !book && tooTilted(liveQuad);
+  const hint = !ready || overlay ? null
+    : auto ? { cls: 'auto-hint', text: busy ? '처리 중…' : tilted && autoState !== 'waiting' ? '조금 더 위에서 비춰 주세요' : AUTO_HINT[autoState] }
+      : tilted ? { cls: 'tilt-hint', text: '조금 더 위에서 비춰 주세요' } : null;
+  const top = thumbs.slice(-3);
+
   return (
     <div className="app">
-      <header className="app-header">
+      <div className="top-inset" aria-hidden="true" />
+      <header className="app-header camera-header">
         <span className="logo">Open Scanner</span>
-        <span className="header-info" />
-        <button className="pill" aria-pressed={multi} onClick={toggleMulti} title="셔터 순간 여러 장을 겹쳐 노이즈를 줄입니다">겹쳐 찍기</button>
-        <button className="pill" aria-pressed={auto} onClick={toggleAuto} title="문서가 잠깐 멈추면 자동으로 찍습니다">자동</button>
-        <button className="pill" aria-pressed={book} onClick={toggleBook} title="펼친 책을 두 쪽으로 나누고 휜 페이지를 폅니다">책</button>
+        <div className="toggles">
+          {torch !== null && (
+            <button className="toggle" aria-pressed={torch} onClick={() => setTorch(!torch)}>
+              <Icon name="flash" />플래시
+            </button>
+          )}
+          <button className="toggle" aria-pressed={multi} onClick={() => setMulti(!multi)} title="셔터 순간 여러 장을 겹쳐 어두운 곳의 노이즈를 줄입니다">
+            <Icon name="layers" />겹쳐 찍기
+          </button>
+          <button className="toggle" aria-pressed={auto} onClick={() => setAuto(!auto)} title="문서가 잠깐 멈추면 저절로 찍습니다">
+            <Icon name="auto" />자동
+          </button>
+        </div>
       </header>
 
-      <main className="viewer">
+      <main
+        className="viewer"
+        ref={viewerRef}
+        onPointerDown={(e) => { swipe.current = { x: e.clientX, y: e.clientY }; }}
+        onPointerUp={onSwipeEnd}
+        onPointerCancel={() => { swipe.current = null; }}
+      >
         <video
           ref={videoRef}
           playsInline
@@ -312,49 +444,51 @@ export default function App() {
             {book && (() => { const [a, b] = midSplit(liveQuad); return <line className="split" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />; })()}
           </svg>
         )}
-        {auto && ready && !overlay && <p className="auto-hint" role="status">{busy ? '처리 중…' : AUTO_HINT[autoState]}</p>}
-        {liveQuad && !book && !overlay && tooTilted(liveQuad) && <p className="tilt-hint" role="status">조금 더 위에서 비춰 주세요</p>}
-        {error && <p className="notice">{error}<br />아래 &lsquo;사진&rsquo;으로 이미지를 불러올 수 있습니다.</p>}
+        {shots > 0 && <div key={shots} className="shutter-flash" aria-hidden="true" />}
+        {hint?.text && <p className={`hint ${hint.cls}`} role="status">{hint.text}</p>}
+        {error && <p className="notice">{error}<br />아래 &lsquo;사진&rsquo;으로 앨범의 사진을 불러올 수 있어요.</p>}
         {!error && !ready && <p className="notice">카메라를 켜는 중…</p>}
         {message && <p className="toast" role="status">{message}</p>}
         {ready && !overlay && (
           detect.kind === 'error'
             ? <button className="detect-status error" onClick={retryDetect} title="눌러서 다시 시도">인식 실패: {detect.reason}</button>
-            : <span className="detect-status">{DETECT_TEXT(detect)}</span>
+            : <span className={`detect-status ${detect.kind}`} title={DETECT_TEXT(detect)}>
+                <i aria-hidden="true" /><span className={detect.kind === 'loading' ? '' : 'sr-only'}>{DETECT_TEXT(detect)}</span>
+              </span>
         )}
         <span className="app-version">v{__APP_VERSION__}</span>
       </main>
 
-      <div className="strip" ref={stripRef} aria-label="찍은 페이지">
-        {thumbs.length === 0 && <span className="strip-empty">찍은 페이지가 여기에 쌓입니다</span>}
-        {thumbs.map((t, i) => (
-          <button key={t.id} className="thumb" onClick={() => open(i)} aria-label={`${i + 1}쪽 보기`}>
-            <img src={t.url} alt="" />
-            <span>{i + 1}</span>
-            {t.warn && <span className="warn" title="휜 페이지 펴기 실패">!</span>}
-          </button>
-        ))}
-      </div>
-
       <footer className="dock">
-        <div className="dock-left">
-          <button className="dock-btn" onClick={() => fileRef.current?.click()} disabled={busy}>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" />
-            </svg>
-            사진
-          </button>
-          <button className="dock-btn" onClick={() => setLibrary(true)} disabled={busy}>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-            </svg>
-            보관함
-          </button>
+        <div className="modes" role="group" aria-label="촬영 모드">
+          <button aria-pressed={!book} onClick={() => setBook(false)}>문서</button>
+          <button aria-pressed={book} onClick={() => setBook(true)}>책</button>
         </div>
-        <button className="shutter" onClick={shoot} disabled={!ready || busy} aria-label="촬영" />
-        <button className="save" onClick={savePdf} disabled={!thumbs.length || busy}>
-          PDF 저장{thumbs.length ? <small>{thumbs.length}쪽</small> : null}
-        </button>
+        <div className="dock-row">
+          <div className="dock-side">
+            <button className="dock-btn" onClick={() => fileRef.current?.click()} disabled={busy}>
+              <Icon name="photo" />사진
+            </button>
+            <button className="dock-btn" onClick={() => setLibrary(true)} disabled={busy}>
+              <Icon name="library" />보관함
+            </button>
+          </div>
+          <button className="shutter" onClick={shoot} disabled={!ready || busy} aria-label="촬영" />
+          <div className="dock-side end">
+            <button
+              ref={stackRef}
+              className="stack"
+              data-count={thumbs.length}
+              onClick={() => thumbs.length && open(thumbs.length - 1)}
+              disabled={!thumbs.length}
+              aria-label={thumbs.length ? `찍은 ${thumbs.length}쪽 검토` : '찍은 페이지 없음'}
+            >
+              {top.map((t, i) => <img key={t.id} src={t.url} alt="" style={{ ['--i' as string]: top.length - 1 - i }} />)}
+              {thumbs.length > 0 && <b className="stack-count" key={thumbs.length}>{thumbs.length}</b>}
+            </button>
+            <button className="save" onClick={savePdf} disabled={!thumbs.length || busy}>PDF 저장</button>
+          </div>
+        </div>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => chooseFiles(e.target.files)} />
       </footer>
 
@@ -363,14 +497,49 @@ export default function App() {
           <header className="app-header">
             <button className="text-btn" onClick={close}>닫기</button>
             <span className="header-title">{viewing.index + 1} / {thumbs.length}</span>
-            <button className="text-btn danger" onClick={remove}>삭제</button>
+            <button className="text-btn primary" onClick={savePdf} disabled={busy}>PDF 저장</button>
           </header>
-          <img src={viewing.url} alt={`${viewing.index + 1}쪽`} />
-          {viewing.note && <p className="page-note" role="status">휜 페이지 펴기 실패: {viewing.note}. 원근 보정만 적용했습니다.</p>}
-          <footer className="page-tools">
-            <button className="text-btn" onClick={() => move(-1)} disabled={viewing.index === 0} aria-label="앞으로 옮기기">◀ 앞으로</button>
-            <button className="text-btn" onClick={reedit}>모서리·필터 다시</button>
-            <button className="text-btn" onClick={() => move(1)} disabled={viewing.index === thumbs.length - 1} aria-label="뒤로 옮기기">뒤로 ▶</button>
+          <div
+            className="pager"
+            onPointerDown={(e) => { swipe.current = { x: e.clientX, y: e.clientY }; }}
+            onPointerUp={onPagerEnd}
+            onPointerCancel={() => { swipe.current = null; }}
+          >
+            <button className="pager-arrow prev" onClick={() => open(viewing.index - 1)} disabled={viewing.index === 0} aria-label="이전 쪽"><Icon name="left" /></button>
+            <img key={viewing.id} className="page-img" src={viewing.url} alt={`${viewing.index + 1}쪽`} draggable={false} />
+            <button className="pager-arrow next" onClick={() => open(viewing.index + 1)} disabled={viewing.index === thumbs.length - 1} aria-label="다음 쪽"><Icon name="right" /></button>
+            {busy && <p className="busy">처리 중…</p>}
+          </div>
+          {viewing.note && <p className="page-note" role="status">휜 페이지 펴기 실패: {viewing.note}. 원근 보정만 했어요.</p>}
+          {tool === 'filter' ? (
+            <div className="chips tool-panel" role="radiogroup" aria-label="필터">
+              {FILTERS.map((f) => (
+                <button key={f.id} role="radio" aria-checked={false} onClick={() => refilter(f.id)} disabled={busy}>{f.label}</button>
+              ))}
+            </div>
+          ) : (
+            <div className="review-strip" ref={reviewStripRef} aria-label="찍은 페이지">
+              {thumbs.map((t, i) => (
+                <button key={t.id} className="thumb" aria-current={i === viewing.index} onClick={() => open(i)} aria-label={`${i + 1}쪽 보기`}>
+                  <img src={t.url} alt="" />
+                  <span>{i + 1}</span>
+                  {t.warn && <span className="warn" title="휜 페이지 펴기 실패">!</span>}
+                </button>
+              ))}
+            </div>
+          )}
+          <footer className="toolbar">
+            <button className="tool" onClick={reedit} disabled={busy}><Icon name="crop" />자르기</button>
+            <button className="tool" onClick={rotate} disabled={busy}><Icon name="rotate" />회전</button>
+            <button className="tool" aria-pressed={tool === 'filter'} onClick={() => setTool(tool ? null : 'filter')} disabled={busy}><Icon name="filter" />필터</button>
+            <div className="tool order" role="group" aria-label="순서">
+              <span>
+                <button onClick={() => move(-1)} disabled={viewing.index === 0 || busy} aria-label="앞으로 옮기기"><Icon name="left" size={20} /></button>
+                <button onClick={() => move(1)} disabled={viewing.index === thumbs.length - 1 || busy} aria-label="뒤로 옮기기"><Icon name="right" size={20} /></button>
+              </span>
+              순서
+            </div>
+            <button className="tool danger" onClick={remove} disabled={busy}><Icon name="trash" />삭제</button>
           </footer>
         </div>
       )}
@@ -383,28 +552,41 @@ export default function App() {
               한 장씩 모서리 확인<small>장마다 모서리를 보고 맞춥니다</small>
             </button>
             <button className="sheet-btn" onClick={() => importAuto(importing)}>
-              자동으로 보정<small>바로 추가합니다. 어긋난 장은 아래 목록에서 썸네일을 눌러 &lsquo;모서리·필터 다시&rsquo;로 고칠 수 있어요</small>
+              자동으로 보정<small>바로 추가해요. 어긋난 장은 찍은 페이지 목록에서 골라 &lsquo;자르기&rsquo;로 고칠 수 있어요</small>
             </button>
             <button className="sheet-btn plain" onClick={() => setImporting(null)}>취소</button>
           </div>
         </div>
       )}
 
-      {pdf && sendPc && (
-        <SendToPc files={[pdf.file]} withPages stream={(videoRef.current?.srcObject as MediaStream | null) ?? null} onClose={() => setSendPc(false)} />
+      {pdf && pdfFile && sendPc && (
+        <SendToPc files={[pdfFile]} withPages stream={(videoRef.current?.srcObject as MediaStream | null) ?? null} onClose={() => setSendPc(false)} />
       )}
 
-      {pdf && !sendPc && (
+      {pdf && pdfFile && !sendPc && (
         <div className="sheet-back" role="dialog" aria-label="PDF 준비됨">
-          <div className="sheet">
+          <div className="sheet export">
             <h2>PDF 준비됨</h2>
-            <p>{pdf.pages}쪽 · {(pdf.file.size / 1e6).toFixed(1)}MB · {pdf.file.name}</p>
-            <p>{pdf.kept ? '보관함에 저장했습니다. 나중에 보관함에서 다시 공유하거나 PC로 보낼 수 있어요.' : '저장 공간이 모자라 보관함에 남기지 못했습니다. 공유나 기기에 저장으로 보관해 주세요.'}</p>
-            {canShareFile(pdf.file) && <button className="sheet-btn primary" onClick={share}>공유<small>파일에 저장, 메신저, 메일 등</small></button>}
-            <button className={canShareFile(pdf.file) ? 'sheet-btn' : 'sheet-btn primary'} onClick={() => downloadFile(pdf.file)}>기기에 저장</button>
-            <button className="sheet-btn" onClick={() => setSendPc(true)}>PC로 보내기<small>PC 브라우저의 받기 페이지로 바로 보냅니다 (Windows·Mac)</small></button>
-            <button className="sheet-btn danger" onClick={startOver}>모두 지우고 새로 시작</button>
-            <button className="sheet-btn plain" onClick={() => setPdf(null)}>닫기</button>
+            <label className="name-field">
+              <span className="sr-only">PDF 이름</span>
+              <input
+                value={pdfName}
+                onChange={(e) => setPdfName(e.target.value)}
+                onBlur={commitName}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                enterKeyHint="done"
+                aria-label="PDF 이름"
+              />
+              <span className="ext" aria-hidden="true">.pdf</span>
+            </label>
+            <p>{pdf.pages}쪽 · {(pdf.blob.size / 1e6).toFixed(1)}MB · {pdf.doc ? '보관함에 저장했습니다' : '저장 공간이 모자라 보관함에 남기지 못했어요. 공유나 기기에 저장으로 보관해 주세요.'}</p>
+            <div className="export-actions">
+              {canShareFile(pdfFile) && <button className="export-btn" onClick={share}><Icon name="share" />공유</button>}
+              <button className="export-btn" onClick={() => downloadFile(pdfFile)}><Icon name="download" />기기에 저장</button>
+              <button className="export-btn" onClick={() => setSendPc(true)}><Icon name="pc" />PC로 보내기</button>
+            </div>
+            <button className="sheet-btn danger" onClick={startOver}>모두 지우고 새로 시작<small>찍은 페이지만 지워요. 만든 PDF는 그대로 남아요</small></button>
+            <button className="sheet-btn plain" onClick={() => { commitName(); setPdf(null); }}>닫기</button>
           </div>
         </div>
       )}
@@ -424,6 +606,8 @@ export default function App() {
           onConfirm={confirmEdit}
         />
       )}
+
+      {onboarding && <Onboarding onDone={finishOnboarding} />}
     </div>
   );
 }

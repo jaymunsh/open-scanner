@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { A4, DEV, inspectPage } from './helpers';
+import { A4, DEV, expectPages, inspectPage, openPage } from './helpers';
 
 // 문서를 비추는 가상 카메라
 test.use({
@@ -10,11 +10,11 @@ test('실시간 사각형이 뜨고, 자동 촬영은 한 번만 찍는다', asy
   await page.goto(DEV);
   await expect(page.locator('.live-quad polygon')).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: '자동' }).click();
-  await expect(page.locator('.thumb')).toHaveCount(1, { timeout: 15_000 });
+  await expectPages(page, 1, 15_000);
   await expect(page.locator('.auto-hint')).toContainText('다음 장');
   await page.waitForTimeout(2500); // 같은 종이를 다시 찍지 않는다
-  await expect(page.locator('.thumb')).toHaveCount(1);
-  await page.locator('.thumb').first().click();
+  await expectPages(page, 1);
+  await openPage(page, 0);
   const p = await inspectPage(page);
   expect(Math.abs(p.w / p.h - A4)).toBeLessThan(0.03);
 });
