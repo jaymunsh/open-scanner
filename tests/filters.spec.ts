@@ -140,3 +140,67 @@ test('필터: 12MP 장면 전후 비교와 처리 시간', async ({ page }) => {
   const bwMixed = table.find((r) => r.scene === 'mixed' && r.filter === 'bw');
   expect(bwMixed?.photoMid).toBeGreaterThan(0.5); // 흑백에서도 사진은 이진화하지 않고 톤을 남긴다
 });
+
+/** 획 많은 한글 작은 글씨(9~10pt @300dpi)를 흐림·잡음과 함께 그린다. 깨끗한 원본의 글자 화소 비율도 돌려준다. */
+function drawDenseHangul(px: number) {
+  const W = 2480, H = 3508; // A4 300dpi
+  const draw = (g: OffscreenCanvasRenderingContext2D) => {
+    g.fillStyle = '#f1efe8'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#1c1c1c'; g.font = `${px}px sans-serif`;
+    for (let y = 120; y < H - 80; y += px * 1.6) g.fillText('글를뺄쀍 鬱 글자 를를 뺄셈 쀍쀍 휋 글를뺄쀍 글자를', 80, y);
+  };
+  const clean = new OffscreenCanvas(W, H);
+  const gc = clean.getContext('2d')!;
+  draw(gc);
+  const d0 = gc.getImageData(0, 0, W, H).data;
+  let ink = 0;
+  for (let i = 0; i < d0.length; i += 4) if (d0[i] < 128) ink++;
+  const c = new OffscreenCanvas(W, H);
+  const g = c.getContext('2d')!;
+  g.filter = 'blur(1.6px)'; g.drawImage(clean, 0, 0);
+  const img = g.getImageData(0, 0, W, H);
+  let seed = 9;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < img.data.length; i += 4) { const n = (rnd() - 0.5) * 18; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
+  g.putImageData(img, 0, 0);
+  let blurred = 0;
+  for (let i = 0; i < img.data.length; i += 4) if (img.data[i] < 128) blurred++;
+  return { canvas: c, ink: ink / (W * H), blurred: blurred / (W * H) };
+}
+
+test('흑백: 작은 글씨·획 많은 한글의 속이 메워지지 않는다 (획 두께 유지)', async ({ page }) => {
+  await page.goto(`${DEV}/lab.html`);
+  const rows = await page.evaluate(async (draw) => {
+    const path = '/src/scan/client.ts';
+    const { scan } = await import(/* @vite-ignore */ path) as typeof import('../src/scan/client');
+    const drawDense = new Function(`return (${draw})`)();
+    const out = [];
+    for (const px of [37, 42]) { // 9pt, 10pt @300dpi
+      const { canvas, ink, blurred } = drawDense(px);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      const quad = [{ x: 0, y: 0 }, { x: canvas.width, y: 0 }, { x: canvas.width, y: canvas.height }, { x: 0, y: canvas.height }];
+      const r = await scan.process(blob, quad as never, 'bw');
+      const bm = await createImageBitmap(r.image);
+      const c = new OffscreenCanvas(bm.width, bm.height);
+      const g = c.getContext('2d')!; g.drawImage(bm, 0, 0);
+      const d = g.getImageData(0, 0, bm.width, bm.height).data;
+      let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 128) n++;
+      let png: string | undefined;
+      if (px === 37) { // 비교용: 왼쪽 위 일부를 1:1로 (위: 결과, 아래: 입력)
+        const z = new OffscreenCanvas(700, 260);
+        z.getContext('2d')!.drawImage(bm, 60, 70, 700, 260, 0, 0, 700, 260);
+        z.getContext('2d')!.drawImage(canvas, 60, 70, 700, 130, 0, 130, 700, 130); // 아래 절반: 같은 곳의 입력
+        const u = new Uint8Array(await (await z.convertToBlob({ type: 'image/png' })).arrayBuffer());
+        let s = ''; for (const x of u) s += String.fromCharCode(x);
+        png = btoa(s);
+      }
+      out.push({ px, ratio: n / (bm.width * bm.height) / ink, oracle: blurred / ink, png });
+    }
+    return out;
+  }, drawDenseHangul.toString());
+  const dir = process.env.FILTERS_OUT;
+  for (const r of rows) if (dir && r.png) writeFileSync(`${dir}/hangul-${r.px}px-bw.png`, Buffer.from(r.png, 'base64'));
+  console.log('글자 화소 비율 (결과 / 깨끗한 원본)', JSON.stringify(rows.map(({ png: _, ...r }) => r)));
+  for (const r of rows) expect(r.ratio).toBeLessThan(1.15); // 굵어져 속이 메워지면 커진다
+  for (const r of rows) expect(r.ratio).toBeGreaterThan(0.8); // 너무 가늘어져 끊기면 작아진다
+});

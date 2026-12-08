@@ -133,42 +133,41 @@ const docCurve = (v: number) => 255 * Math.pow(Math.max(0, Math.min(1, (v - 25) 
 const photoCurve = (v: number) => v * 255 / 225;
 
 /**
- * 흑백(스캔본): 위치별 기준(Sauvola)으로 가르되, 2배로 키운(보간) 회색에서 갈라 다시 줄인다.
+ * 흑백(스캔본): 위치별 기준으로 가르되, 2배로 키운(보간) 회색에서 갈라 다시 줄인다.
  * 줄일 때 경계가 2×2 평균이 되어 글자 가장자리가 계단 없이 매끄럽다.
+ *  - 평탄화로 종이는 255다. 기준 = min(주변 글자 최솟값 L과 종이의 한가운데, max(140, L + 40)):
+ *    보통 글자는 140(흐린 가장자리의 중간쯤)에서 잘라 획 두께가 원본과 같고, 연한 글자(L이 높다)는 한가운데에서 자른다.
+ *    (Sauvola는 글줄이 빽빽한 곳에서 기준이 종이 쪽으로 올라가 획이 굵어지고 '를'·'뺄'의 속이 메워졌다)
+ *  - 주변에 글자가 없으면(L > 205) 128로 가른다.
  *  - 기준은 절반 크기에서 구한다(기준면은 부드러워 손해가 없다). 회색 - 기준 을 원래 크기에서 만들어 그것만 키운다.
- *  - 굵은 글자 속은 Sauvola 기준이 낮아 비기 쉬워, 아주 어두운 곳(100 미만)은 무조건 글자로 본다.
- *  - 2배에서 5×5 다수결(40% 넘게 글자면 글자): 작은 잡티(1px쯤)는 지워지고, 끊긴 획(1px쯤)은 이어진다.
+ *  - 2배에서 3×3 중간값(대칭 다수결): 작은 잡티는 지워지고 반 픽셀쯤 끊긴 획은 이어지되, 획이 굵어지지 않는다.
+ *  tests/filters.spec.ts가 9·10pt 획 많은 한글의 글자 화소 비율을 원본과 비교한다.
  */
 function binarize(cv: CV, gray: CV): CV {
   const m: CV[] = [];
   const mat = () => { const x = new cv.Mat(); m.push(x); return x; };
-  const half = mat(), mean = mat(), sq = mat(), sqMean = mat(), t = mat(), tFull = mat(), diff = mat(), up = mat();
+  const half = mat(), lo = mat(), t = mat(), tFull = mat(), diff = mat(), up = mat();
+  const win = 2 * Math.round(Math.max(gray.cols, gray.rows) * 0.003) + 1; // 절반 크기에서 약 11px (A4 300dpi 원래 크기로 22px)
+  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(win, win));
   try {
     cv.resize(gray, half, new cv.Size(0, 0), 0.5, 0.5, cv.INTER_AREA);
-    half.convertTo(half, cv.CV_32F);
-    const win = 2 * Math.round(Math.max(half.cols, half.rows) * 0.006) + 1; // 획 굵기의 몇 배 (A4 300dpi에서 약 21px)
-    cv.boxFilter(half, mean, -1, new cv.Size(win, win));
-    cv.multiply(half, half, sq);
-    cv.boxFilter(sq, sqMean, -1, new cv.Size(win, win));
-    const M = mean.data32F, S = sqMean.data32F;
+    cv.erode(half, lo, kernel);
+    cv.blur(lo, lo, new cv.Size(win, win)); // 상자 경계가 기준면에 찍히지 않게
+    const L = lo.data;
     t.create(half.rows, half.cols, cv.CV_8U);
     const T = t.data;
-    const K = 0.2, R = 128;
-    for (let i = 0; i < M.length; i++) {
-      const s = Math.sqrt(Math.max(0, S[i] - M[i] * M[i]));
-      T[i] = Math.max(100, M[i] * (1 + K * (s / R - 1)));
-    }
+    for (let i = 0; i < T.length; i++) T[i] = L[i] > 205 ? 128 : Math.min((255 + L[i]) >> 1, Math.max(140, L[i] + 40));
     cv.resize(t, tFull, new cv.Size(gray.cols, gray.rows), 0, 0, cv.INTER_LINEAR);
     cv.addWeighted(gray, 1, tFull, -1, 128, diff); // 128 위면 종이, 아래면 글자
-    cv.resize(diff, up, new cv.Size(gray.cols * 2, gray.rows * 2), 0, 0, cv.INTER_CUBIC);
+    cv.resize(diff, up, new cv.Size(gray.cols * 2, gray.rows * 2), 0, 0, cv.INTER_LINEAR);
     cv.threshold(up, up, 127, 255, cv.THRESH_BINARY_INV); // 글자 = 255
-    cv.blur(up, up, new cv.Size(5, 5));
-    cv.threshold(up, up, 97, 255, cv.THRESH_BINARY_INV); // 25칸 중 10칸 이상 글자면 글자(0), 아니면 종이(255)
+    cv.blur(up, up, new cv.Size(3, 3));
+    cv.threshold(up, up, 141, 255, cv.THRESH_BINARY_INV); // 3×3 중간값: 9칸 중 5칸 이상 글자면 글자(0), 아니면 종이(255)
     const out = new cv.Mat();
     cv.resize(up, out, new cv.Size(gray.cols, gray.rows), 0, 0, cv.INTER_AREA);
     return out;
   } finally {
-    m.forEach((x) => x.delete());
+    [...m, kernel].forEach((x) => x.delete());
   }
 }
 
