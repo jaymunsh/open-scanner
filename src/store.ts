@@ -1,5 +1,19 @@
 // 찍은 페이지를 IndexedDB에 보관한다. 앱을 껐다 켜도 남는다.
-export type Page = { id: string; createdAt: number; width: number; height: number; image: Blob; thumb: Blob };
+import type { Quad } from './scan/detect';
+import type { Filter } from './scan/enhance';
+
+export type Page = {
+  id: string;
+  createdAt: number;
+  width: number;
+  height: number;
+  image: Blob; // 보정 결과 (PDF에 들어갈 것)
+  thumb: Blob;
+  // 다시 보정하려고 남겨 두는 촬영 원본과 설정. M1에서 찍은 페이지에는 없다.
+  original?: Blob;
+  quad?: Quad;
+  filter?: Filter;
+};
 
 const STORE = 'pages';
 let dbp: Promise<IDBDatabase> | null = null;
@@ -28,4 +42,5 @@ export async function listPages(): Promise<Page[]> {
   return all.sort((a, b) => a.createdAt - b.createdAt);
 }
 export const addPage = (p: Page) => run('readwrite', (s) => s.put(p));
+export const getPage = (id: string) => run('readonly', (s) => s.get(id) as IDBRequest<Page | undefined>);
 export const deletePage = (id: string) => run('readwrite', (s) => s.delete(id));
