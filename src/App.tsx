@@ -8,7 +8,7 @@ import { Onboarding, useOnboarding } from './components/Onboarding';
 import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
 import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
-import { FILTERS, type Filter } from './scan/enhance';
+import { FILTERS, isFilter, type Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import type { Warn } from './scan/quality';
 import { detectText, useLiveQuad } from './scan/useLiveQuad';
@@ -64,6 +64,18 @@ function useSetting(key: string, initial: boolean) {
   return [v, set] as const;
 }
 
+/** 새 페이지에 먼저 쓰는 필터 (설정에서 고른다) */
+function useDefaultFilter() {
+  const [v, setV] = useState<Filter>(() => {
+    try { const s = localStorage.getItem('os-filter'); return isFilter(s) ? s : 'sharp'; } catch { return 'sharp'; }
+  });
+  const set = (x: Filter) => {
+    try { localStorage.setItem('os-filter', x); } catch { /* 저장 불가: 이번 실행에만 적용 */ }
+    setV(x);
+  };
+  return [v, set] as const;
+}
+
 const AUTO_HINT: Record<AutoState, string> = {
   off: '',
   searching: '문서를 비춰 주세요',
@@ -88,8 +100,10 @@ export default function App() {
   const [auto, setAuto] = useSetting('os-auto', false);
   const [multi, setMulti] = useSetting('os-multi', false);
   const [book, setBook] = useSetting('os-book', false);
+  const [defaultFilter, setDefaultFilter] = useDefaultFilter();
+  const [settings, setSettings] = useState(false);
   const [onboarding, finishOnboarding] = useOnboarding();
-  const overlay = !!(editing || viewing || importing || pdf || library || onboarding);
+  const overlay = !!(editing || viewing || importing || pdf || library || onboarding || settings);
   const { quad: liveQuad, motion, status: detect, retry: retryDetect, hint: liveHint } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
   const [busy, setBusy] = useState(false);
@@ -169,7 +183,7 @@ export default function App() {
   function editingFor(r: { width: number; height: number; quad: Quad | null; split: Split | null }, original: Blob, fromFile: boolean): Editing {
     const quad = r.quad ?? defaultQuad(r.width, r.height, fromFile ? 0 : 0.08);
     return {
-      original, width: r.width, height: r.height, quad, filter: 'sharp', fromFile,
+      original, width: r.width, height: r.height, quad, filter: defaultFilter, fromFile,
       ...(book ? { split: r.split ?? midSplit(quad), dewarp: true } : {}),
     };
   }
@@ -177,7 +191,7 @@ export default function App() {
   /** 확인 없이 저장 (자동 촬영, 여러 장 자동 보정). 책이면 두 쪽으로 나눠 편다. */
   async function saveAuto(original: Blob, quad: Quad, split: Split | null) {
     const quads = book ? splitQuad(quad, split ?? midSplit(quad)) : [quad];
-    for (const q of quads) showThumb(await processAndSave({ original }, q, 'sharp', book || undefined));
+    for (const q of quads) showThumb(await processAndSave({ original }, q, defaultFilter, book || undefined));
   }
 
   // 자동 촬영은 모서리 확인 없이 바로 보정해 추가한다. 어긋나면 검토 화면에서 고친다.
@@ -427,6 +441,9 @@ export default function App() {
           <button className="toggle" aria-pressed={auto} onClick={() => setAuto(!auto)} title="문서가 잠깐 멈추면 저절로 찍습니다">
             <Icon name="auto" />자동
           </button>
+          <button className="toggle" onClick={() => setSettings(true)}>
+            <Icon name="settings" />설정
+          </button>
         </div>
       </header>
 
@@ -549,6 +566,21 @@ export default function App() {
             </div>
             <button className="tool danger" onClick={remove} disabled={busy}><Icon name="trash" />삭제</button>
           </footer>
+        </div>
+      )}
+
+      {settings && (
+        <div className="sheet-back" role="dialog" aria-label="설정" onClick={(e) => { if (e.target === e.currentTarget) setSettings(false); }}>
+          <div className="sheet">
+            <h2>설정</h2>
+            <p className="sheet-note">기본 필터 · 새로 찍은 페이지에 먼저 적용돼요</p>
+            <div className="chips" role="radiogroup" aria-label="기본 필터">
+              {FILTERS.map((f) => (
+                <button key={f.id} role="radio" aria-checked={defaultFilter === f.id} onClick={() => setDefaultFilter(f.id)}>{f.label}</button>
+              ))}
+            </div>
+            <button className="sheet-btn plain" onClick={() => setSettings(false)}>닫기</button>
+          </div>
         </div>
       )}
 

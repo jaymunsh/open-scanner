@@ -19,6 +19,7 @@ const P = {
   doc: <><path d="M6 2.5h8l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4a1.5 1.5 0 0 1 1-1.5z" /><path d="M14 2.5V7.5h5M8.5 12.5h7M8.5 16h5" /></>,
   book: <><path d="M12 6.5C10 5 7 4.5 3 4.5v13c4 0 7 .5 9 2 2-1.5 5-2 9-2v-13c-4 0-7 .5-9 2z" /><path d="M12 6.5v13" /></>,
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  settings: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
 };
 
 export type IconName = keyof typeof P;
