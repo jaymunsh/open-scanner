@@ -83,20 +83,41 @@ test('실험 페이지: OpenCV가 샘플 문서의 네 모서리를 찾는다', 
   expect(Math.abs(w / h - A4)).toBeLessThan(0.02);
 });
 
-test('빌드본: 한 번 쓴 뒤에는 오프라인에서도 열리고 문서를 찾는다', async ({ page, context }) => {
+test('빌드본 전체 흐름 (오프라인): 문서 + 펼친 책 → 3쪽 PDF', async ({ page, context }) => {
+  test.setTimeout(90_000);
   await page.goto(PREVIEW);
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload(); // 서비스 워커가 페이지를 제어하게
-  // 처음 한 번 OpenCV를 받아 캐시
+  // 처음 한 번 OpenCV를 받아 캐시 (설치 직후 한 번은 온라인이어야 한다)
   await page.locator('input[type=file]').setInputFiles(fixture);
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
+
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.logo')).toHaveText('Open Scanner');
+  const thumbs = page.locator('.thumb');
+  // 1쪽: 비스듬히 찍은 A4 문서
   await page.locator('input[type=file]').setInputFiles(fixture);
-  await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: '확인' }).click();
-  await expect(page.locator('.thumb')).toHaveCount(1);
+  await expect(thumbs).toHaveCount(1, { timeout: 20_000 });
+  // 2~3쪽: 펼친 책 → 두 쪽으로 나눠 휜 페이지 펴기
+  await page.getByRole('button', { name: '책' }).click();
+  await page.locator('input[type=file]').setInputFiles('tests/fixtures/book-gentle.jpg');
+  // 수직선은 상자 폭이 0이라 toBeVisible 대신 존재만 본다
+  await expect(page.locator('.editor line.split')).toHaveCount(1, { timeout: 20_000 });
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  await expect(page.locator('.thumb .warn')).toHaveCount(0);
+  // PDF (pdf-lib도 오프라인 캐시에서)
+  await page.getByRole('button', { name: /PDF 저장/ }).click();
+  await expect(page.getByRole('dialog', { name: 'PDF 준비됨' })).toContainText('3쪽');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '기기에 저장' }).click()]);
+  const pdf = await PDFDocument.load(readFileSync(await download.path()));
+  const sizes = pdf.getPages().map((p) => p.getSize());
+  console.log('오프라인 PDF 페이지(pt)', sizes);
+  expect(sizes).toHaveLength(3);
+  expect(Math.abs(sizes[0].width / sizes[0].height - A4)).toBeLessThan(0.02); // A4 문서
+  sizes.slice(1).forEach((s) => expect(s.height).toBeGreaterThan(s.width)); // 책 두 쪽은 세로
   await context.setOffline(false);
 });
 
