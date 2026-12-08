@@ -10,55 +10,80 @@ export const DETECT_SIZE = 320;
 /**
  * 가장 큰 볼록 사각형 윤곽선을 문서로 본다. 좌표는 입력 이미지 기준.
  * 못 찾으면 null. 입력은 작게 줄인 RGBA Mat (Worker에서도 돌도록 canvas를 쓰지 않는다).
+ * 윤곽은 두 가지로 찾는다: Canny 가장자리, 그리고 밝은 종이 덩어리(Otsu 이진화).
+ * 나무 무늬처럼 결이 많은 바닥은 가장자리가 종이 윤곽과 붙어 버리므로 이진화 쪽이 잡는다.
+ * 집게처럼 윤곽 밖으로 튀어나온 것은 볼록 껍질을 거칠게 근사해 네 모서리로 줄인다.
  */
 export function detectQuad(cv: CV, img: CV, loose = false): Quad | null {
   const gray = new cv.Mat();
-  const edges = new cv.Mat();
-  const contours = new cv.MatVector();
-  const hierarchy = new cv.Mat();
+  const map = new cv.Mat();
   const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
-  try {
-    cv.cvtColor(img, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
-    cv.Canny(gray, edges, 50, 150);
-    cv.dilate(edges, edges, kernel);
-    cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-    const minArea = img.cols * img.rows * 0.15;
-    let best: Quad | null = null;
-    let bestArea = minArea;
+  const big = cv.Mat.ones(7, 7, cv.CV_8U);
+  const total = img.cols * img.rows;
+  let best: Quad | null = null;
+  let bestArea = total * 0.15;
+  const scan = () => {
+    const contours = new cv.MatVector();
+    const hierarchy = new cv.Mat();
+    cv.findContours(map, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
     for (let i = 0; i < contours.size(); i++) {
       const c = contours.get(i);
       const area = cv.contourArea(c);
       if (area > bestArea) {
-        const approx = new cv.Mat();
-        cv.approxPolyDP(c, approx, 0.02 * cv.arcLength(c, true), true);
-        if (approx.rows === 4 && cv.isContourConvex(approx)) {
-          const d = approx.data32S;
-          best = orderQuad([0, 1, 2, 3].map((k) => ({ x: d[k * 2], y: d[k * 2 + 1] })));
-          bestArea = area;
-        } else if (loose) {
-          // 책: 위아래 가장자리가 휘어 꼭짓점이 4개로 안 줄어든다 → 볼록 껍질을 점점 거칠게 근사
-          const hull = new cv.Mat();
-          cv.convexHull(c, hull);
-          for (let eps = 0.03; eps <= 0.1; eps += 0.01) {
-            cv.approxPolyDP(hull, approx, eps * cv.arcLength(hull, true), true);
-            if (approx.rows === 4) {
-              const d = approx.data32S;
-              best = orderQuad([0, 1, 2, 3].map((k) => ({ x: d[k * 2], y: d[k * 2 + 1] })));
-              bestArea = area;
-              break;
-            }
-          }
-          hull.delete();
-        }
-        approx.delete();
+        const q = quadOf(cv, c, area, loose);
+        const qa = q && polyArea(q);
+        // 모서리가 사진 가장자리에 붙은 것은 거른다: 나뭇결 같은 바닥 무늬가 화면 끝까지 이어진 가짜이거나,
+        // 문서가 화면 밖으로 나가 모서리를 알 수 없다.
+        const inside = q?.every((p) => p.x > 2 && p.y > 2 && p.x < img.cols - 3 && p.y < img.rows - 3);
+        if (q && inside && qa! > bestArea) { best = q; bestArea = qa!; }
       }
       c.delete();
     }
+    contours.delete(); hierarchy.delete();
+  };
+  try {
+    cv.cvtColor(img, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+    cv.Canny(gray, map, 50, 150);
+    cv.dilate(map, map, kernel);
+    scan();
+    cv.GaussianBlur(gray, gray, new cv.Size(9, 9), 0);
+    cv.threshold(gray, map, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+    cv.morphologyEx(map, map, cv.MORPH_OPEN, big);
+    cv.morphologyEx(map, map, cv.MORPH_CLOSE, big);
+    scan();
     return best;
   } finally {
-    [gray, edges, contours, hierarchy, kernel].forEach((m) => m.delete());
+    [gray, map, kernel, big].forEach((m) => m.delete());
   }
+}
+
+/** 윤곽선 → 네 모서리. 볼록 껍질을 점점 거칠게 근사한다. 윤곽이 사각형을 거의 채워야 한다(결이 붙은 덩어리를 거른다). 책은 휜 변 때문에 덜 엄격하게. */
+function quadOf(cv: CV, c: CV, area: number, loose: boolean): Quad | null {
+  const hull = new cv.Mat();
+  const approx = new cv.Mat();
+  try {
+    cv.convexHull(c, hull);
+    const len = cv.arcLength(hull, true);
+    for (let eps = 0.02; eps <= 0.1; eps += 0.01) {
+      cv.approxPolyDP(hull, approx, eps * len, true);
+      if (approx.rows < 4) return null;
+      if (approx.rows === 4) {
+        const d = approx.data32S;
+        const q = orderQuad([0, 1, 2, 3].map((k) => ({ x: d[k * 2], y: d[k * 2 + 1] })));
+        return area / polyArea(q) > (loose ? 0.75 : 0.85) ? q : null;
+      }
+    }
+    return null;
+  } finally {
+    hull.delete(); approx.delete();
+  }
+}
+
+function polyArea(q: Point[]): number {
+  let s = 0;
+  for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; s += a.x * b.y - b.x * a.y; }
+  return Math.abs(s) / 2;
 }
 
 /** x+y 최소=왼위, 최대=오른아래, y-x 최소=오른위, 최대=왼아래 */

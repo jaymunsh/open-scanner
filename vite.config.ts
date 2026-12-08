@@ -1,11 +1,21 @@
 import react from '@vitejs/plugin-react';
+import { execSync } from 'node:child_process';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 // 폰 테스트용 Cloudflare 임시 터널 주소를 dev/preview 둘 다 허용한다.
 const allowedHosts = ['.trycloudflare.com'];
 
+// 화면 구석에 보이는 버전: 커밋 짧은 해시 (아직 커밋 안 된 변경이 있으면 +)
+const version = (() => {
+  try {
+    const hash = execSync('git rev-parse --short HEAD').toString().trim();
+    return execSync('git status --porcelain --untracked-files=no').toString().trim() ? `${hash}+` : hash;
+  } catch { return 'dev'; }
+})();
+
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(version) },
   server: { allowedHosts },
   preview: { allowedHosts },
   worker: { format: 'es' },

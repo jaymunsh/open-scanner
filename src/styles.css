@@ -177,3 +177,6 @@ html:has(.receive), html:has(.receive) body, html:has(.receive) #root { height: 
   .receive-actions a, .receive-actions button { background: #1c1c1e; border-color: #333; color: #eee; }
   .receive-actions .receive-primary { color: #062b14; }
 }
+.detect-status { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 3px 8px; border-radius: 8px; background: rgba(0,0,0,.6); color: var(--muted); font-size: 11px; text-align: left; }
+.detect-status.error { color: #ffb3a7; }
+.app-version { position: absolute; right: 6px; bottom: 4px; color: var(--muted); font-size: 10px; opacity: .7; pointer-events: none; font-variant-numeric: tabular-nums; }

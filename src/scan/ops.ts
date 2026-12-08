@@ -1,0 +1,159 @@
+// 무거운 이미지 처리는 전부 여기서(보통 Worker 안에서 돈다): 실시간 인식, 겹쳐 찍기, 원근 보정, 필터, JPEG 인코딩.
+// 화면 스레드는 프레임을 넘기고 결과만 받는다.
+import { DETECT_SIZE, detectQuad, findSplit, warpQuad, type Quad, type Split } from './detect';
+import { dewarp, lineDeviation } from './dewarp';
+import { applyFilter, type Filter } from './enhance';
+import { loadOpenCV, type CV } from './opencv';
+
+let cv: CV;
+
+function bitmapToMat(b: ImageBitmap): CV {
+  const c = new OffscreenCanvas(b.width, b.height);
+  const g = c.getContext('2d')!;
+  g.drawImage(b, 0, 0);
+  b.close();
+  return cv.matFromImageData(g.getImageData(0, 0, c.width, c.height));
+}
+
+async function decode(blob: Blob): Promise<CV> {
+  return bitmapToMat(await createImageBitmap(blob, { imageOrientation: 'from-image' }));
+}
+
+/** RGBA Mat → JPEG. maxSide를 주면 줄여서 (썸네일). */
+async function encode(m: CV, quality: number, maxSide = 0): Promise<Blob> {
+  let src = m;
+  const k = maxSide ? Math.min(1, maxSide / Math.max(m.cols, m.rows)) : 1;
+  if (k < 1) { src = new cv.Mat(); cv.resize(m, src, new cv.Size(0, 0), k, k, cv.INTER_AREA); }
+  try {
+    const c = new OffscreenCanvas(src.cols, src.rows);
+    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(src.data), src.cols, src.rows), 0, 0);
+    return await c.convertToBlob({ type: 'image/jpeg', quality });
+  } finally {
+    if (src !== m) src.delete();
+  }
+}
+
+/** 원본 해상도 Mat에서 문서(책이면 펼친 두 쪽 전체)를 찾아 원본 좌표로 돌려준다. */
+function find(m: CV, book: boolean): { quad: Quad | null; split: Split | null } {
+  const k = DETECT_SIZE / Math.min(m.cols, m.rows);
+  const small = new cv.Mat();
+  try {
+    cv.resize(m, small, new cv.Size(0, 0), k, k, cv.INTER_AREA);
+    const q = detectQuad(cv, small, book);
+    const quad = q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
+    return { quad, split: book && quad ? findSplit(cv, m, quad) : null };
+  } finally {
+    small.delete();
+  }
+}
+
+/**
+ * 겹쳐 찍기: 첫 장 기준으로 나머지를 ECC(이동·회전)로 맞춘 뒤 평균한다.
+ * 정렬이 안 되거나 많이 어긋난 장은 버린다. 다 버리면 첫 장만 쓴다.
+ * ponytail: ECC만 쓴다. 손떨림이 커서 자주 실패하면 특징점(ORB + 호모그래피)을 추가.
+ */
+function stack(frames: CV[]): { mat: CV; used: number } {
+  const [ref, ...rest] = frames;
+  const k = Math.min(1, 1000 / Math.max(ref.cols, ref.rows)); // 정렬은 줄여서 계산
+  const smallGray = (m: CV) => {
+    const g = new cv.Mat();
+    cv.cvtColor(m, g, cv.COLOR_RGBA2GRAY);
+    cv.resize(g, g, new cv.Size(0, 0), k, k, cv.INTER_AREA);
+    return g;
+  };
+  const refSmall = smallGray(ref);
+  const out = ref.clone();
+  const aligned = new cv.Mat();
+  // OpenCV.js에서는 상수 이름이 TermCriteria_COUNT/EPS다 (TERM_CRITERIA_*는 없다).
+  const criteria = new cv.TermCriteria(cv.TermCriteria_COUNT + cv.TermCriteria_EPS, 50, 1e-4);
+  const noMask = new cv.Mat();
+  let used = 1;
+  for (const m of rest) {
+    const s = smallGray(m);
+    const warp = cv.Mat.eye(2, 3, cv.CV_32F);
+    try {
+      const cc = cv.findTransformECC(refSmall, s, warp, cv.MOTION_EUCLIDEAN, criteria, noMask, 5);
+      const d = warp.data32F;
+      const shift = Math.hypot(d[2], d[5]) / Math.hypot(s.cols, s.rows);
+      if (!(cc > 0.9 && shift < 0.05)) continue;
+      d[2] /= k; d[5] /= k; // 이동량을 원본 해상도로
+      cv.warpAffine(m, aligned, warp, new cv.Size(ref.cols, ref.rows), cv.INTER_LINEAR | cv.WARP_INVERSE_MAP, cv.BORDER_REPLICATE);
+      used++;
+      cv.addWeighted(out, (used - 1) / used, aligned, 1 / used, 0, out); // 누적 평균
+    } catch {
+      /* 수렴 실패: 이 장은 버린다 */
+    } finally {
+      s.delete(); warp.delete();
+    }
+  }
+  [refSmall, aligned, noMask].forEach((m) => m.delete());
+  return { mat: out, used };
+}
+
+const ops = {
+  ready: async () => true,
+  /** 실시간 인식: 작게 줄인 프레임 */
+  live: async (img: ImageData, book: boolean) => {
+    const m = cv.matFromImageData(img);
+    try { return detectQuad(cv, m, book); } finally { m.delete(); }
+  },
+  /** 셔터: 프레임 1장(또는 겹쳐 찍기 여러 장) → 원본 JPEG + 찾은 사각형 */
+  capture: async (frames: ImageBitmap[], book: boolean) => {
+    const mats = frames.map(bitmapToMat);
+    const { mat, used } = mats.length > 1 ? stack(mats) : { mat: mats[0], used: 1 };
+    try {
+      return { original: await encode(mat, 0.92), width: mat.cols, height: mat.rows, ...find(mat, book), used, total: mats.length };
+    } finally {
+      new Set([mat, ...mats]).forEach((m) => m.delete());
+    }
+  },
+  /** 불러온 사진: 크기와 찾은 사각형 */
+  find: async (blob: Blob, book: boolean) => {
+    const m = await decode(blob);
+    try { return { width: m.cols, height: m.rows, ...find(m, book) }; } finally { m.delete(); }
+  },
+  /** PC로 보내기 연결: 카메라 프레임에서 QR 글자를 읽는다. 없으면 빈 문자열 */
+  qr: async (img: ImageData) => {
+    const m = cv.matFromImageData(img);
+    const gray = new cv.Mat(), points = new cv.Mat(), straight = new cv.Mat();
+    const d = new cv.QRCodeDetector();
+    try {
+      cv.cvtColor(m, gray, cv.COLOR_RGBA2GRAY);
+      return d.detectAndDecode(gray, points, straight) as string;
+    } finally {
+      [m, gray, points, straight, d].forEach((x) => x.delete());
+    }
+  },
+  /** 평가용: 글줄 직선도 (각 글줄을 직선으로 맞췄을 때 남는 오차) */
+  measure: async (blob: Blob) => {
+    const m = await decode(blob);
+    try { return lineDeviation(cv, m); } finally { m.delete(); }
+  },
+  /** 원근 보정 (+ 휜 페이지 펴기) + 필터 → 결과 JPEG와 썸네일. 펴기에 실패하면 원근 보정만 쓰고 이유를 돌려준다. */
+  process: async (blob: Blob, quad: Quad, filter: Filter, flatten = false) => {
+    const m = await decode(blob);
+    let flat = warpQuad(cv, m, quad);
+    m.delete();
+    let dewarpFail: string | undefined;
+    let dewarpMs: number | undefined;
+    if (flatten) {
+      const r = dewarp(cv, flat);
+      dewarpMs = Math.round(r.ms);
+      if ('mat' in r) { flat.delete(); flat = r.mat; } else dewarpFail = r.fail;
+    }
+    const out = applyFilter(cv, flat, filter);
+    flat.delete();
+    try {
+      return { image: await encode(out, 0.92), thumb: await encode(out, 0.8, 240), width: out.cols, height: out.rows, dewarpFail, dewarpMs };
+    } finally {
+      out.delete();
+    }
+  },
+};
+export type Ops = typeof ops;
+
+/** OpenCV를 (처음 한 번) 불러온 뒤 작업을 실행한다. Worker와, Worker가 안 될 때 화면 스레드가 같이 쓴다. */
+export async function run(op: keyof Ops, args: unknown[]): Promise<unknown> {
+  cv ??= await loadOpenCV();
+  return (ops[op] as (...a: unknown[]) => Promise<unknown>)(...args);
+}
