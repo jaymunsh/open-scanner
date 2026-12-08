@@ -246,6 +246,10 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await B('삭제').click();
   await shot('05b-review-undo');
   await B('되돌리기').click();
+  await page.locator('.review-strip').evaluate((e) => e.scrollTo(9999, 0));
+  await B('모두 버리기').click();
+  await shot('20-discard-all');
+  await page.getByRole('dialog', { name: '모두 버리기' }).getByRole('button', { name: '취소' }).click();
   await page.locator('.page-view').getByRole('button', { name: 'PDF 저장' }).click();
   const saved = page.getByRole('dialog', { name: 'PDF 준비됨' });
   await expect(saved).toBeVisible({ timeout: 20_000 });
@@ -274,6 +278,9 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await page.getByRole('dialog', { name: '작업 공간 설정' }).getByRole('button', { name: '취소' }).click();
   await B('임대차 계약서 더 보기').click();
   await shot('15-doc-sheet');
+  await B(/원본 사진 지워 용량 줄이기/).click();
+  await shot('21-doc-strip-originals');
+  await page.getByRole('dialog', { name: '원본 사진 지우기' }).getByRole('button', { name: '취소' }).click();
   await B('다른 공간으로 옮기기').click();
   await shot('16-move');
   await page.getByRole('dialog', { name: '어디로 옮길까요?' }).getByRole('button', { name: '닫기' }).click();
@@ -296,7 +303,36 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await B('쪽 추가').click();
   await page.waitForTimeout(2600);
   await shot('18-doc-add-pages');
+  await B('설정').click();
+  await expect(page.getByRole('region', { name: '저장 공간' })).toContainText('쓰는 중');
+  await shot('22-settings-storage');
   await ctx.close();
+
+  // 예전 버전에서 만든 PDF: 쪽을 고칠 수 없다고 알린다
+  const old = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await old.addInitScript(() => localStorage.setItem('os-onboarded', '1'));
+  const p3 = await old.newPage();
+  await p3.route('**/__blank', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await p3.goto(`${DEV}/__blank`);
+  await p3.evaluate(async () => {
+    const jpg = await (await fetch('/docs/ui-screens/05-review.png')).blob();
+    const db = await new Promise<IDBDatabase>((res) => {
+      const r = indexedDB.open('open-scanner', 2);
+      r.onupgradeneeded = () => { for (const n of ['pages', 'docs']) r.result.createObjectStore(n, { keyPath: 'id' }); };
+      r.onsuccess = () => res(r.result);
+    });
+    const tx = db.transaction('docs', 'readwrite');
+    tx.objectStore('docs').put({ id: 'old', name: '작년 계약서', createdAt: Date.now() - 400 * 864e5, pages: 3, size: 2.1e6, blob: new Blob(['%PDF-1.4']), thumb: jpg });
+    await new Promise((res) => { tx.oncomplete = res; });
+    db.close();
+  });
+  await p3.goto(DEV);
+  await p3.getByRole('button', { name: '보관함' }).click();
+  await p3.getByRole('button', { name: /^기본 공간 열기/ }).click();
+  await p3.locator('.doc-thumb').click();
+  await p3.waitForTimeout(450);
+  await p3.screenshot({ path: `${dir}/23-old-pdf.png` });
+  await old.close();
 
   const empty = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   await empty.addInitScript(() => localStorage.setItem('os-onboarded', '1'));

@@ -6,16 +6,17 @@ import { Editor } from './components/Editor';
 import { Icon } from './components/icons';
 import { Library } from './components/Library';
 import { Onboarding, useOnboarding } from './components/Onboarding';
+import { Settings } from './components/Settings';
 import { Sheet } from './components/Sheet';
 import { SpaceEditor, SpacePicker, spacePrefix } from './components/Spaces';
 import { scan } from './scan/client';
 import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
-import { FILTERS, type Filter } from './scan/enhance';
+import { FILTERS, isFilter, type Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import type { Warn } from './scan/quality';
 import { detectText, useLiveQuad } from './scan/useLiveQuad';
 import { makePdf } from './pdf';
-import { addPage, DEFAULT_SPACE, defaultSpace, deletePage, getPage, getPages, listDocs, listPages, listSpaces, putDoc, putSpace, type Doc, type Page, type Space } from './store';
+import { addPage, DEFAULT_SPACE, defaultSpace, deletePages, getPage, getPages, listDocs, listPages, listSpaces, putDoc, putSpace, type Doc, type Page, type Space } from './store';
 import { rotateJpeg } from './utils/image';
 import { timestampName } from './utils/share';
 
@@ -94,6 +95,18 @@ function useSetting(key: string, initial: boolean) {
   return [v === '1', (x: boolean) => set(x ? '1' : '0')] as const;
 }
 
+/** 새 페이지에 먼저 쓰는 필터 (설정에서 고른다) */
+function useDefaultFilter() {
+  const [v, setV] = useState<Filter>(() => {
+    try { const s = localStorage.getItem('os-filter'); return isFilter(s) ? s : 'sharp'; } catch { return 'sharp'; }
+  });
+  const set = (x: Filter) => {
+    try { localStorage.setItem('os-filter', x); } catch { /* 저장 불가: 이번 실행에만 적용 */ }
+    setV(x);
+  };
+  return [v, set] as const;
+}
+
 const AUTO_HINT: Record<AutoState, string> = {
   off: '',
   searching: '문서를 비춰 주세요',
@@ -102,7 +115,9 @@ const AUTO_HINT: Record<AutoState, string> = {
 };
 
 
-type Viewing = { id: string; url: string; index: number; note?: string; filter?: Filter };
+type Viewing = { id: string; url: string; index: number; note?: string; filter?: Filter; original: boolean /* 촬영 원본이 남아 있나 */ };
+/** 방금 지운 쪽들. 되돌릴 수 있게 화면에서만 숨겨 두고, 시간이 지나면 저장소에서 실제로 지운다. */
+type Removed = { items: { t: Thumb; index: number }[]; label: string };
 /** 보관함에서 어느 화면을 보고 있었나 (view: 연 공간, null이면 공간 목록) */
 type LibView = { view: string | null };
 
@@ -123,12 +138,16 @@ export default function App() {
   const [openDoc, setOpenDoc] = useState<Doc | null>(null);
   const backTo = useRef<LibView | null>(null); // 연 문서를 닫으면 돌아갈 보관함 화면. 쪽 추가하러 카메라로 나오면 null
   const dirty = useRef(false); // 연 문서의 쪽이 바뀌어 PDF를 다시 만들어야 하나
-  const [undo, setUndo] = useState<{ page: Page; index: number } | null>(null); // 방금 지운 쪽
+  const [undo, setUndo] = useState<Removed | null>(null);
+  const undoRef = useRef<Removed | null>(null);
+  const [discarding, setDiscarding] = useState(false); // 찍던 새 문서를 통째로 버릴지 묻는 중
   const [auto, setAuto] = useSetting('os-auto', false);
   const [multi, setMulti] = useSetting('os-multi', false);
   const [book, setBook] = useSetting('os-book', false);
+  const [defaultFilter, setDefaultFilter] = useDefaultFilter();
+  const [settings, setSettings] = useState(false);
   const [onboarding, finishOnboarding] = useOnboarding();
-  const overlay = !!(editing || viewing || importing || saved || library || onboarding || picker || newSpace);
+  const overlay = !!(editing || viewing || importing || saved || library || onboarding || picker || newSpace || settings);
   const { quad: liveQuad, motion, status: detect, retry: retryDetect, hint: liveHint } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
   const thumbsRef = useRef(thumbs);
@@ -146,8 +165,8 @@ export default function App() {
   const chosen = spaces.find((s) => s.id === spaceId) ?? spaces[0];
   /** 지금 찍는 쪽이 들어갈 공간: 연 문서가 있으면 그 문서의 공간 */
   const space = (openDoc && spaces.find((s) => s.id === openDoc.spaceId)) || chosen;
-  /** 새로 찍는 쪽의 필터: 공간 기본값(필터 이름) → 앱 기본값 */
-  const newFilter = (): Filter => FILTERS.find((f) => f.id === space.filter)?.id ?? 'sharp';
+  /** 새로 찍는 쪽의 필터: 공간 기본값(필터 이름) → 설정의 앱 기본 필터(없으면 선명) */
+  const newFilter = (): Filter => (isFilter(space.filter) ? space.filter : defaultFilter);
   const stream = (videoRef.current?.srcObject as MediaStream | null) ?? null;
 
   const reloadSpaces = () => listSpaces().then(setSpaces);
@@ -166,9 +185,27 @@ export default function App() {
 
   useEffect(() => {
     if (!undo) return;
-    const t = setTimeout(() => setUndo(null), UNDO_MS);
+    const t = setTimeout(flushUndo, UNDO_MS);
     return () => clearTimeout(t);
   }, [undo]);
+
+  // 앱을 떠나면 되돌리기는 끝: 숨겨 둔 쪽을 실제로 지운다 (안 그러면 다음에 켤 때 되살아난다)
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === 'hidden') flushUndo(); };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, []);
+
+  function hold(r: Removed) { undoRef.current = r; setUndo(r); }
+  /** 되돌릴 시간이 지났거나 쪽 목록을 확정해야 할 때: 숨겨 둔 쪽을 실제로 지운다 */
+  async function flushUndo() {
+    const u = undoRef.current;
+    if (!u) return;
+    undoRef.current = null;
+    setUndo(null);
+    u.items.forEach(({ t }) => URL.revokeObjectURL(t.url));
+    await deletePages(u.items.map(({ t }) => t.id)).catch(() => {}); // 실패하면 다음에 켤 때 '찍는 중'으로 되살아난다
+  }
 
   /** 한 번에 하나의 무거운 작업만. 진행 중이면 false. */
   async function exclusive(fn: () => Promise<void>, fail: string) {
@@ -304,7 +341,7 @@ export default function App() {
     setViewing((v) => {
       if (v?.id !== page.id) return v;
       URL.revokeObjectURL(v.url);
-      return { ...v, url: URL.createObjectURL(page.image), note: page.dewarpFail, filter: page.filter };
+      return { ...v, url: URL.createObjectURL(page.image), note: page.dewarpFail, filter: page.filter, original: !!page.original };
     });
   }
 
@@ -331,7 +368,7 @@ export default function App() {
     if (!page) return;
     setViewing((v) => {
       if (v) URL.revokeObjectURL(v.url);
-      return { id: page.id, index, url: URL.createObjectURL(page.image), note: page.dewarpFail, filter: page.filter };
+      return { id: page.id, index, url: URL.createObjectURL(page.image), note: page.dewarpFail, filter: page.filter, original: !!page.original };
     });
     requestAnimationFrame(() => reviewStripRef.current?.children[index]?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }));
   }
@@ -348,12 +385,12 @@ export default function App() {
     const page = await getPage(viewing.id);
     if (!page) return;
     const original = page.original ?? page.image;
-    // M1에서 찍은 페이지는 원본이 따로 없다: 결과 이미지 전체를 원본으로 쓴다.
+    // 원본이 없는 쪽(원본을 지웠거나 M1에서 찍음): 보정된 사진 전체를 원본 삼아 자르기만 한다. 필터는 이미 입혀져 있으니 '원본'으로 둔다.
     const { width: w, height: h } = page.original ? await scan.find(original) : page;
     setEditing({
       original, width: w, height: h, id: page.id, createdAt: page.createdAt, rotate: page.original ? page.rotate : 0,
-      quad: page.quad ?? defaultQuad(w, h, 0), filter: page.filter ?? 'original',
-      dewarp: page.dewarp ?? (book ? false : undefined),
+      quad: (page.original && page.quad) || defaultQuad(w, h, 0), filter: (page.original && page.filter) || 'original',
+      dewarp: page.original ? page.dewarp ?? (book ? false : undefined) : undefined,
     });
   }
 
@@ -394,35 +431,45 @@ export default function App() {
     setViewing({ ...viewing, index: j });
   }
 
-  /** 쪽 삭제: 바로 지우되 몇 초 동안 되돌릴 수 있다 */
+  /** 쪽 삭제: 바로 사라지되 몇 초 동안 되돌릴 수 있다 */
   const remove = () => exclusive(async () => {
     if (!viewing) return;
     const { id, index } = viewing;
     if (openDoc && thumbs.length === 1) { setMessage('마지막 쪽은 지울 수 없어요. 문서를 지우려면 보관함에서 지워 주세요.'); return; }
-    const page = await getPage(id);
-    await deletePage(id);
+    await flushUndo(); // 앞서 지운 쪽은 이제 확정
+    const t = thumbs.find((x) => x.id === id);
+    if (!t) return;
     touch();
-    const rest = thumbs.filter((t) => {
-      if (t.id === id) URL.revokeObjectURL(t.url);
-      return t.id !== id;
-    });
+    const rest = thumbs.filter((x) => x.id !== id);
     setThumbs(rest);
     setMessage(null);
-    if (page) setUndo({ page, index });
+    hold({ items: [{ t, index }], label: `${index + 1}쪽을 지웠어요` });
     if (!rest.length) return close();
     await open(Math.min(index, rest.length - 1), rest);
   }, '지우지 못했습니다.');
 
+  /** 찍던 새 문서를 통째로 버린다 (저장한 문서에는 쓰지 않는다) */
+  const discardAll = () => exclusive(async () => {
+    setDiscarding(false);
+    await flushUndo();
+    const items = thumbsRef.current.map((t, index) => ({ t, index }));
+    if (!items.length) return;
+    setThumbs([]);
+    close();
+    setMessage(null);
+    hold({ items, label: `${items.length}쪽을 버렸어요` });
+  }, '버리지 못했습니다.');
+
   const undoRemove = () => exclusive(async () => {
-    if (!undo) return;
-    const { page, index } = undo;
+    const u = undoRef.current;
+    if (!u) return;
+    undoRef.current = null;
     setUndo(null);
-    await addPage(page);
     touch();
     const list = [...thumbsRef.current];
-    list.splice(Math.min(index, list.length), 0, toThumb(page));
+    for (const { t, index } of u.items) list.splice(Math.min(index, list.length), 0, t);
     setThumbs(list);
-    if (viewing) await open(index, list);
+    if (viewing) await open(u.items[0].index, list);
   }, '되돌리지 못했습니다.');
 
   /**
@@ -430,6 +477,7 @@ export default function App() {
    * 새 문서의 쪽은 이때부터 그 문서에 속하므로, '찍는 중' 목록은 저절로 빈다.
    */
   async function writeDoc(base: Doc | null) {
+    await flushUndo();
     const pages = await getPages(thumbsRef.current.map((t) => t.id));
     const now = Date.now();
     const doc = await withPdf(base
@@ -447,7 +495,7 @@ export default function App() {
     setOpenDoc(null);
     backTo.current = null;
     dirty.current = false;
-    setUndo(null);
+    await flushUndo();
     swapThumbs(await listPages());
   }
 
@@ -480,12 +528,12 @@ export default function App() {
 
   /** 보관함의 문서를 열어 쪽을 고친다. back이 있으면 검토 화면으로 열고, 닫을 때 그 보관함 화면으로 돌아간다. */
   const openDocument = (doc: Doc, back: LibView | null) => exclusive(async () => {
+    await flushUndo();
     const pages = await listPages(doc);
     if (!pages.length) { setMessage('이 문서의 쪽을 찾지 못했어요.'); return; }
     const list = swapThumbs(pages);
     setLibrary(null);
     setSaved(null);
-    setUndo(null);
     setOpenDoc(doc);
     backTo.current = back;
     dirty.current = pages.length !== doc.pageIds?.length;
@@ -574,6 +622,9 @@ export default function App() {
           </button>
           <button className="toggle" aria-pressed={auto} onClick={() => setAuto(!auto)} title="문서가 잠깐 멈추면 저절로 찍습니다">
             <Icon name="auto" />자동
+          </button>
+          <button className="toggle" onClick={() => setSettings(true)}>
+            <Icon name="settings" />설정
           </button>
         </div>
       </header>
@@ -695,12 +746,13 @@ export default function App() {
                 </button>
               ))}
               <button className="thumb add" onClick={() => { backTo.current = null; close(); }} aria-label="쪽 추가" title="카메라로 돌아가 이어서 찍기"><Icon name="plus" /></button>
+              {!openDoc && <button className="strip-btn" onClick={() => setDiscarding(true)} disabled={busy}>모두 버리기</button>}
             </div>
           )}
           <footer className="toolbar">
             <button className="tool" onClick={reedit} disabled={busy}><Icon name="crop" />자르기</button>
             <button className="tool" onClick={rotate} disabled={busy}><Icon name="rotate" />회전</button>
-            <button className="tool" aria-pressed={tool === 'filter'} onClick={() => setTool(tool ? null : 'filter')} disabled={busy}><Icon name="filter" />필터</button>
+            <button className="tool" aria-pressed={tool === 'filter'} onClick={() => (viewing.original ? setTool(tool ? null : 'filter') : setMessage('촬영 원본이 없는 쪽이라 필터를 바꿀 수 없어요'))} disabled={busy}><Icon name="filter" />필터</button>
             <div className="tool order" role="group" aria-label="순서">
               <span>
                 <button onClick={() => move(-1)} disabled={viewing.index === 0 || busy} aria-label="앞으로 옮기기"><Icon name="left" size={20} /></button>
@@ -711,6 +763,17 @@ export default function App() {
             <button className="tool danger" onClick={remove} disabled={busy}><Icon name="trash" />삭제</button>
           </footer>
         </div>
+      )}
+
+      {settings && <Settings filter={defaultFilter} onFilter={setDefaultFilter} onClose={() => setSettings(false)} />}
+
+      {discarding && (
+        <Sheet label="모두 버리기" onClose={() => setDiscarding(false)}>
+          <h2>찍은 {thumbs.length}쪽을 모두 버릴까요?</h2>
+          <p>아직 저장하지 않은 새 문서의 쪽이에요. 보관함에 저장한 문서는 그대로 남아요. 버린 직후 잠깐은 되돌릴 수 있어요.</p>
+          <button className="sheet-btn danger center" onClick={discardAll}>{thumbs.length}쪽 버리기</button>
+          <button className="sheet-btn plain" onClick={() => setDiscarding(false)}>취소</button>
+        </Sheet>
       )}
 
       {importing && (
@@ -796,7 +859,7 @@ export default function App() {
 
       {message
         ? <p className="toast fixed" role="status">{message}</p>
-        : undo && <p className="toast fixed" role="status">{undo.index + 1}쪽을 지웠어요<button onClick={undoRemove}>되돌리기</button></p>}
+        : undo && <p className="toast fixed" role="status">{undo.label}<button onClick={undoRemove}>되돌리기</button></p>}
 
       {onboarding && <Onboarding onDone={finishOnboarding} />}
     </div>

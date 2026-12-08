@@ -126,7 +126,11 @@ export async function listPages(doc?: Doc | null): Promise<Page[]> {
 export const getPages = (ids: string[]) => listPages({ pageIds: ids } as Doc);
 export const addPage = (p: Page) => run('readwrite', (s) => s.put(p));
 export const getPage = (id: string) => run('readonly', (s) => s.get(id) as IDBRequest<Page | undefined>);
-export const deletePage = (id: string) => run('readwrite', (s) => s.delete(id));
+export async function deletePages(ids: string[]) {
+  const t = (await db()).transaction(STORE, 'readwrite');
+  for (const id of ids) t.objectStore(STORE).delete(id);
+  await done(t);
+}
 
 /** 최신이 위 */
 export async function listDocs(): Promise<Doc[]> {
@@ -172,5 +176,41 @@ export async function deleteSpace(id: string, docs: Doc[], keep: boolean) {
     }
   }
   t.objectStore(SPACES).delete(id);
+  await done(t);
+}
+
+/** 기기에서 차지하는 용량. originals: 그중 저장한 문서의 촬영 원본(지워서 비울 수 있는 몫) */
+export type Usage = { bytes: number; originals: number; pages: number; docs: number };
+const pageBytes = (p: Page) => p.image.size + p.thumb.size + (p.original?.size ?? 0);
+
+/** 문서 하나(docs를 주면) 또는 앱 전체가 쓰는 용량. 전체에는 찍는 중인 쪽도 들어간다. */
+export async function usage(only?: Doc): Promise<Usage> {
+  const docs = only ? [only] : await listDocs();
+  const pages = only ? await listPages(only) : await run('readonly', (s) => s.getAll() as IDBRequest<Page[]>);
+  const saved = new Set(docs.flatMap((d) => d.pageIds ?? []));
+  const u: Usage = { bytes: 0, originals: 0, pages: pages.length, docs: docs.length };
+  for (const d of docs) u.bytes += d.blob.size + (d.thumb?.size ?? 0);
+  for (const p of pages) {
+    u.bytes += pageBytes(p);
+    if (saved.has(p.id)) u.originals += p.original?.size ?? 0;
+  }
+  return u;
+}
+
+/**
+ * 문서들의 촬영 원본을 지워 용량을 줄인다. PDF와 보정된 쪽 사진은 그대로라 회전·순서·삭제·쪽 추가는 계속 된다.
+ * 원본이 없으면 모서리·필터를 처음부터 다시 맞출 수 없으므로, 맞춰 둔 모서리(quad)도 같이 지운다.
+ */
+export async function stripOriginals(docs: Doc[]) {
+  const t = (await db()).transaction(STORE, 'readwrite');
+  const s = t.objectStore(STORE);
+  for (const id of docs.flatMap((d) => d.pageIds ?? [])) {
+    const r = s.get(id) as IDBRequest<Page | undefined>;
+    r.onsuccess = () => {
+      if (!r.result?.original) return;
+      const { original: _o, quad: _q, ...rest } = r.result;
+      s.put(rest);
+    };
+  }
   await done(t);
 }

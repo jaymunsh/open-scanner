@@ -15,6 +15,8 @@ test('공간 만들기: 촬영 화면에서 만들어 고르면, 찍은 문서�
   const form = await newSpace(page, '영수증');
   await form.getByRole('radio', { name: '색 3' }).click();
   await form.locator('summary').click();
+  // 필터 목록은 앱이 가진 필터 그대로 (회색조 포함)
+  await expect(form.getByRole('radiogroup', { name: '필터' }).getByRole('radio')).toHaveText(['앱 기본', '선명', '흑백', '회색조', '원본']);
   await form.getByRole('radio', { name: '흑백' }).click();
   await form.getByRole('radio', { name: '책', exact: true }).click();
   await form.getByRole('button', { name: '만들기' }).click();
@@ -311,11 +313,14 @@ test('데이터 이전: 예전 버전(v2)에서 찍던 쪽과 만든 PDF가 하�
   expect(state.docs).toEqual(['old-doc-0:default:%PDF-1.4 legacy doc 0', 'old-doc-1:default:%PDF-1.4 legacy doc 1']);
   expect(state.pages).toEqual(['old-page-1', 'old-page-2']);
 
-  // 예전 PDF는 쪽 사진이 없어 고칠 수는 없지만, 이름 바꾸기·옮기기·내보내기는 된다
+  // 예전 PDF는 쪽 사진이 없어 고칠 수 없다: 카드와 시트에서 분명히 알린다. 이름 바꾸기·옮기기·내보내기는 된다
+  await expect(cards(page).first().locator('.doc-flag')).toHaveText('PDF만');
   await cards(page).first().locator('.doc-thumb').click();
   const sheet = page.getByRole('dialog', { name: '문서' });
-  await expect(sheet.getByRole('button', { name: /PDF 열어 보기/ })).toContainText('쪽을 고칠 수는 없어요');
+  await expect(sheet.getByRole('note')).toContainText('쪽을 고칠 수 없는 문서예요');
+  await expect(sheet.getByRole('button', { name: 'PDF 열어 보기' })).toBeVisible();
   await expect(sheet.getByRole('button', { name: /열어서 고치기/ })).toHaveCount(0);
+  await expect(sheet.getByRole('button', { name: /원본 사진/ })).toHaveCount(0);
   const [download] = await Promise.all([page.waitForEvent('download'), sheet.getByRole('button', { name: '기기에 저장' }).click()]);
   expect(readFileSync(await download.path()).toString()).toBe('%PDF-1.4 legacy doc 1');
   await sheet.getByRole('button', { name: '닫기' }).click();
@@ -354,4 +359,130 @@ test('문서를 고치다 앱이 꺼져도, 다음에 켤 때 PDF가 고친 쪽�
     const size = (await PDFDocument.load(readFileSync(await download.path()))).getPage(0).getSize();
     expect(size.width).toBeGreaterThan(size.height);
   }).toPass({ timeout: 20_000 });
+});
+
+test('새 쪽의 필터: 공간에 정한 필터 → 설정의 앱 기본 필터 → 선명 순서로 고른다', async ({ page }) => {
+  await page.goto(DEV);
+  const checked = async (name: string) => {
+    await page.locator('.dock input[type=file]').setInputFiles(fixture);
+    const editor = page.getByRole('dialog', { name: '모서리 맞추기' });
+    await expect(editor.getByRole('radio', { name, exact: true })).toHaveAttribute('aria-checked', 'true', { timeout: 20_000 });
+    await editor.getByRole('button', { name: '취소' }).click();
+  };
+  await checked('선명'); // 아무것도 정하지 않았을 때
+
+  await page.getByRole('button', { name: '설정' }).click();
+  await page.getByRole('radiogroup', { name: '기본 필터' }).getByRole('radio', { name: '회색조' }).click();
+  await page.getByRole('dialog', { name: '설정' }).getByRole('button', { name: '닫기' }).click();
+  await checked('회색조'); // 공간에 정한 필터가 없으면 앱 기본
+
+  const form = await newSpace(page, '흑백 공간');
+  await form.locator('summary').click();
+  await form.getByRole('radio', { name: '흑백' }).click();
+  await form.getByRole('button', { name: '만들기' }).click();
+  await expect(page.locator('.space-chip')).toHaveText('흑백 공간');
+  await checked('흑백'); // 공간에 정한 필터가 먼저
+
+  await page.locator('.space-chip').click();
+  await page.getByRole('button', { name: /^기본/ }).click();
+  await expect(page.locator('.space-chip')).toHaveText('기본');
+  await checked('회색조');
+});
+
+test('모두 버리기: 찍던 새 문서를 확인 뒤 통째로 버리고, 잠깐은 되돌릴 수 있다. 저장한 문서는 그대로다', async ({ page }) => {
+  await page.goto(DEV);
+  await addPhoto(page);
+  await saveDoc(page, '남길 문서');
+  await addPhoto(page);
+  await addPhoto(page);
+  await openPage(page, 0);
+  const discard = page.getByRole('button', { name: '모두 버리기' });
+  await discard.click();
+  const ask = page.getByRole('dialog', { name: '모두 버리기' });
+  await expect(ask).toContainText('찍은 2쪽을 모두 버릴까요?');
+  await ask.getByRole('button', { name: '취소' }).click(); // 취소하면 그대로
+  await expectPages(page, 2);
+  await discard.click();
+  await ask.getByRole('button', { name: '2쪽 버리기' }).click();
+  await expectPages(page, 0);
+  await expect(page.locator('.page-view')).toHaveCount(0);
+
+  // 되돌리기: 순서 그대로 돌아오고, 새로고침해도 남아 있다
+  await page.getByRole('button', { name: '되돌리기' }).click();
+  await expectPages(page, 2);
+  await page.reload();
+  await expectPages(page, 2);
+
+  // 되돌리지 않으면 잠시 뒤 정말 지워진다
+  await openPage(page, 1);
+  await discard.click();
+  await ask.getByRole('button', { name: '2쪽 버리기' }).click();
+  await expect(page.getByRole('button', { name: '되돌리기' })).toHaveCount(0, { timeout: 10_000 });
+  await page.reload();
+  await expectPages(page, 0);
+  await openSpace(page, '기본');
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page)).toContainText('남길 문서');
+
+  // 저장한 문서를 열었을 때는 '모두 버리기'가 없다 (문서 삭제는 보관함에서)
+  await lib(page).getByRole('button', { name: '남길 문서 열기' }).click();
+  await expect(page.locator('.page-view')).toBeVisible();
+  await expect(discard).toHaveCount(0);
+});
+
+test('저장 용량: 쓴 용량을 보여 주고, 원본 사진을 지워 줄인다. 그 뒤엔 필터를 못 바꾼다고 알린다', async ({ page }) => {
+  await page.goto(DEV);
+  await addPhoto(page);
+  await saveDoc(page, '첫째');
+  await addPhoto(page);
+  await saveDoc(page, '둘째');
+  const originals = () => page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((res) => { const r = indexedDB.open('open-scanner'); r.onsuccess = () => res(r.result); });
+    const pages = await new Promise<{ original?: Blob; image: Blob }[]>((res) => { const r = db.transaction('pages').objectStore('pages').getAll(); r.onsuccess = () => res(r.result); });
+    db.close();
+    return pages.filter((p) => p.original).length;
+  });
+  expect(await originals()).toBe(2);
+
+  // 문서 하나: 보관함의 문서 시트에서
+  await openSpace(page, '기본');
+  await lib(page).getByRole('button', { name: '첫째 더 보기' }).click();
+  const sheet = page.getByRole('dialog', { name: '문서' });
+  const strip = sheet.getByRole('button', { name: /원본 사진 지워 용량 줄이기/ });
+  await expect(strip).toContainText(/기기에서 \d+\.\dMB 차지 · 지우면 \d+\.\dMB가 비워져요/);
+  await strip.click();
+  const ask = page.getByRole('dialog', { name: '원본 사진 지우기' });
+  await expect(ask).toContainText('필터를 바꿀 수는 없게 돼요');
+  await ask.getByRole('button', { name: '원본 사진 지우기' }).click();
+  await expect(lib(page).getByRole('status')).toContainText('원본 사진을 지워');
+  await expect(strip).toBeDisabled();
+  await expect(strip).toContainText('원본 사진은 이미 없어요');
+  await expect(sheet.getByRole('button', { name: /열어서 고치기/ })).toContainText('모서리·필터는 다시 못 맞춰요');
+  expect(await originals()).toBe(1);
+
+  // 원본을 지운 문서: 회전은 되고, 필터는 안 된다고 알린다
+  await sheet.getByRole('button', { name: /열어서 고치기/ }).click();
+  const view = page.locator('.page-view');
+  const ratio = () => view.locator('.page-img').evaluate((i: HTMLImageElement) => i.decode().then(() => i.naturalWidth / i.naturalHeight));
+  expect(await ratio()).toBeLessThan(1);
+  await view.getByRole('button', { name: '필터' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '촬영 원본이 없는 쪽이라 필터를 바꿀 수 없어요' })).toBeVisible();
+  await expect(view.getByRole('radiogroup', { name: '필터' })).toHaveCount(0);
+  await view.getByRole('button', { name: '회전' }).click();
+  await expect.poll(ratio).toBeGreaterThan(1);
+  await view.getByRole('button', { name: '닫기' }).click();
+  await expect(lib(page).locator('.header-title')).toContainText('기본', { timeout: 20_000 });
+  await lib(page).locator('.back').click();
+  await lib(page).getByRole('button', { name: '닫기' }).click();
+
+  // 전부: 설정의 저장 공간에서
+  await page.getByRole('button', { name: '설정' }).click();
+  const storage = page.getByRole('region', { name: '저장 공간' });
+  await expect(storage).toContainText(/\d+\.\dMB 쓰는 중/);
+  await expect(storage).toContainText('문서 2개 · 쪽 2장');
+  await storage.getByRole('button', { name: /원본 사진 지워 비우기/ }).click();
+  await ask.getByRole('button', { name: '원본 사진 지우기' }).click();
+  await expect(storage.getByRole('status')).toContainText('비웠어요');
+  await expect(storage.getByRole('button', { name: /원본 사진 지워 비우기/ })).toBeDisabled();
+  expect(await originals()).toBe(0);
 });

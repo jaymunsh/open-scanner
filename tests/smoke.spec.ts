@@ -248,3 +248,17 @@ test('책 모드: 글줄이 없으면 펴기 실패를 표시하고 원근 보�
   await expect(page.locator('.thumb .warn')).toHaveCount(2);
   await expect(page.locator('.page-note')).toContainText('휜 페이지 펴기 실패');
 });
+
+test('설정에서 고른 기본 필터를 기억하고 새 페이지에 쓴다', async ({ page }) => {
+  await page.goto(DEV);
+  await page.getByRole('button', { name: '설정' }).click();
+  const group = page.getByRole('radiogroup', { name: '기본 필터' });
+  await expect(group.getByRole('radio', { name: '선명' })).toHaveAttribute('aria-checked', 'true');
+  await group.getByRole('radio', { name: '회색조' }).click();
+  await page.reload();
+  await page.getByRole('button', { name: '설정' }).click();
+  await expect(page.getByRole('radiogroup', { name: '기본 필터' }).getByRole('radio', { name: '회색조' })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('button', { name: '닫기' }).click();
+  await page.getByRole('button', { name: '촬영' }).click();
+  await expect(page.getByRole('dialog', { name: '모서리 맞추기' }).getByRole('radio', { name: '회색조' })).toHaveAttribute('aria-checked', 'true');
+});

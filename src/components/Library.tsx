@@ -1,7 +1,7 @@
 // 보관함: 작업 공간 목록 → 공간 안 문서. 최근 문서, 정렬, 전체 공간 검색, 여러 개 골라 옮기기·삭제·PC로 보내기.
 // 앱 밖(파일 앱 등)의 PDF·JPEG도 골라서 같은 방식으로 PC로 보낼 수 있다.
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_SPACE, deleteDocs, deleteSpace, docTime, listDocs, moveDocs, putDoc, putSpace, type Doc, type Space } from '../store';
+import { DEFAULT_SPACE, deleteDocs, deleteSpace, docTime, listDocs, moveDocs, putDoc, putSpace, stripOriginals, usage, type Doc, type Space, type Usage } from '../store';
 import { ALLOWED } from '../transfer';
 import { docFile, DocSheet, fmtSize } from './DocSheet';
 import { Icon } from './icons';
@@ -34,8 +34,12 @@ type Props = {
   onShoot: (space: Space) => void;
 };
 
+/** 쪽 사진을 갖고 있어 다시 고칠 수 있는 문서인가. 예전 버전에서 만든 PDF는 PDF만 있다. */
+const editable = (d: Doc) => !!d.pageIds?.length;
+
 type Sheets =
   | { kind: 'doc'; doc: Doc }
+  | { kind: 'strip'; doc: Doc; bytes: number }
   | { kind: 'move'; docs: Doc[] }
   | { kind: 'delete'; docs: Doc[] }
   | { kind: 'space'; space: Space | null };
@@ -62,6 +66,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
   const [sending, setSending] = useState<File[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [used, setUsed] = useState<Usage | null>(null); // 문서 시트에 연 문서가 기기에서 차지하는 용량
   const fileRef = useRef<HTMLInputElement>(null);
   const press = useRef<{ id: string; t: ReturnType<typeof setTimeout>; fired: boolean } | null>(null);
 
@@ -82,6 +87,21 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
     setThumbs(m);
     return () => Object.values(m).forEach(URL.revokeObjectURL);
   }, [docs]);
+
+  const sheetDoc = sheet?.kind === 'doc' ? sheet.doc : null;
+  useEffect(() => {
+    setUsed(null);
+    if (sheetDoc && editable(sheetDoc)) usage(sheetDoc).then(setUsed, () => {});
+  }, [sheetDoc?.id]);
+
+  async function strip(d: Doc, bytes: number) {
+    await stripOriginals([d]).then(
+      () => setMessage(`원본 사진을 지워 ${fmtSize(bytes)}를 비웠어요`),
+      () => setMessage('원본 사진을 지우지 못했습니다.'),
+    );
+    setSheet({ kind: 'doc', doc: d });
+    usage(d).then(setUsed, () => {});
+  }
 
   const space = spaces.find((s) => s.id === view) ?? null;
   const spaceOf = (d: Doc) => spaces.find((s) => s.id === d.spaceId) ?? spaces[0];
@@ -156,7 +176,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
   function tap(d: Doc) {
     if (press.current?.fired) return;
     if (selecting) return toggle(d.id);
-    if (d.pageIds?.length) onOpen(d, view);
+    if (editable(d)) onOpen(d, view);
     else setSheet({ kind: 'doc', doc: d });
   }
   function viewPdf(d: Doc) {
@@ -198,9 +218,10 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
           onPointerLeave={pressEnd}
           onPointerCancel={pressEnd}
           onContextMenu={(e) => e.preventDefault()}
-          aria-label={selecting ? `${d.name} ${picked.has(d.id) ? '고름' : '고르기'}` : `${d.name} 열기`}
+          aria-label={selecting ? `${d.name} ${picked.has(d.id) ? '고름' : '고르기'}` : editable(d) ? `${d.name} 열기` : `${d.name} (PDF만 있어 쪽은 못 고침)`}
         >
           {thumbs[d.id] ? <img src={thumbs[d.id]} alt="" draggable={false} /> : <Icon name="doc" size={36} />}
+          {!editable(d) && <span className="doc-flag">PDF만</span>}
           <span className="doc-pages">{d.pages}쪽</span>
         </button>
         {selecting && (
@@ -231,8 +252,6 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
       <button className="sheet-btn primary" onClick={onAction}>{action}</button>
     </div>
   );
-
-  const sheetDoc = sheet?.kind === 'doc' ? sheet.doc : null;
 
   return (
     <div className="library" role="dialog" aria-label="보관함">
@@ -268,7 +287,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
                 <button role="radio" aria-checked={sort === 'date'} onClick={() => setSort('date')}>최신순</button>
                 <button role="radio" aria-checked={sort === 'name'} onClick={() => setSort('name')}>이름순</button>
               </div>
-              <button className="bar-btn" onClick={() => setSheet({ kind: 'space', space })}><Icon name="sliders" size={20} />공간 설정</button>
+              <button className="bar-btn" onClick={() => setSheet({ kind: 'space', space })}><Icon name="settings" size={20} />공간 설정</button>
             </div>
             {docs && !inSpace.length
               ? empty('이 공간은 아직 비어 있어요', '여기서 찍고 ‘PDF 저장’을 누르면 이 공간에 모여요.', '이 공간에 찍기', () => onShoot(space))
@@ -338,10 +357,28 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
           onRename={(name) => rename(sheetDoc, name)}
           onClose={() => setSheet(null)}
         >
-          {sheetDoc.pageIds?.length
-            ? <button className="sheet-btn" onClick={() => onOpen(sheetDoc, view)}>열어서 고치기<small>모서리·필터·회전·순서·삭제, 쪽 추가</small></button>
-            : <button className="sheet-btn" onClick={() => viewPdf(sheetDoc)}>PDF 열어 보기<small>예전 버전에서 만든 PDF라 쪽을 고칠 수는 없어요</small></button>}
+          {editable(sheetDoc) ? (
+            <button className="sheet-btn" onClick={() => onOpen(sheetDoc, view)}>
+              열어서 고치기
+              <small>{used && !used.originals ? '회전·순서·삭제, 쪽 추가 (원본 사진이 없어 모서리·필터는 다시 못 맞춰요)' : '모서리·필터·회전·순서·삭제, 쪽 추가'}</small>
+            </button>
+          ) : (
+            <>
+              <p className="sheet-warn" role="note">
+                <b>쪽을 고칠 수 없는 문서예요.</b> 예전 버전에서 만든 PDF라 쪽 사진이 남아 있지 않아요. 모서리·필터·순서를 고치거나 쪽을 더할 수 없고, 이름 바꾸기·옮기기·공유·삭제는 돼요.
+              </p>
+              <button className="sheet-btn" onClick={() => viewPdf(sheetDoc)}>PDF 열어 보기</button>
+            </>
+          )}
           {spaces.length > 1 && <button className="sheet-btn" onClick={() => setSheet({ kind: 'move', docs: [sheetDoc] })}>다른 공간으로 옮기기</button>}
+          {used && (
+            <button className="sheet-btn" disabled={!used.originals} onClick={() => setSheet({ kind: 'strip', doc: sheetDoc, bytes: used.originals })}>
+              원본 사진 지워 용량 줄이기
+              <small>{used.originals
+                ? `기기에서 ${fmtSize(used.bytes)} 차지 · 지우면 ${fmtSize(used.originals)}가 비워져요`
+                : `기기에서 ${fmtSize(used.bytes)} 차지 · 원본 사진은 이미 없어요`}</small>
+            </button>
+          )}
           <button className="sheet-btn danger" onClick={() => setSheet({ kind: 'delete', docs: [sheetDoc] })}>삭제</button>
         </DocSheet>
       )}
@@ -363,6 +400,15 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
           <p>PDF와 쪽 사진이 모두 지워져요. 되돌릴 수 없어요. ({fmtSize(sheet.docs.reduce((n, d) => n + d.size, 0))})</p>
           <button className="sheet-btn danger center" onClick={() => remove(sheet.docs)}>지우기</button>
           <button className="sheet-btn plain" onClick={() => setSheet(null)}>취소</button>
+        </Sheet>
+      )}
+
+      {sheet?.kind === 'strip' && (
+        <Sheet label="원본 사진 지우기" onClose={() => setSheet({ kind: 'doc', doc: sheet.doc })}>
+          <h2>&lsquo;{sheet.doc.name}&rsquo;의 원본 사진을 지울까요?</h2>
+          <p>{fmtSize(sheet.bytes)}를 비워요. PDF와 보정된 쪽은 그대로 남고, 회전·순서·삭제·쪽 추가도 계속 돼요. 다만 모서리를 처음부터 다시 맞추거나 필터를 바꿀 수는 없게 돼요. 되돌릴 수 없어요.</p>
+          <button className="sheet-btn danger center" onClick={() => strip(sheet.doc, sheet.bytes)}>원본 사진 지우기</button>
+          <button className="sheet-btn plain" onClick={() => setSheet({ kind: 'doc', doc: sheet.doc })}>취소</button>
         </Sheet>
       )}
 
