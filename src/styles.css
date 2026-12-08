@@ -195,7 +195,11 @@ input { caret-color: var(--accent); }
 .review-strip::-webkit-scrollbar { display: none; }
 .thumb { position: relative; flex: none; height: 56px; min-width: 44px; padding: 0; border-radius: 5px; overflow: hidden; outline: 1px solid rgba(255,255,255,.18); opacity: .7; transition: opacity .15s, outline-color .15s; }
 .thumb[aria-current="true"] { outline: 2px solid var(--accent); opacity: 1; }
-.thumb img { height: 100%; min-width: 100%; object-fit: cover; display: block; }
+.thumb img { height: 100%; min-width: 100%; object-fit: cover; display: block; pointer-events: none; -webkit-user-drag: none; }
+/* 길게 눌러 끌어 순서 바꾸기: 끄는 쪽은 손가락을 따라가고 나머지는 비켜난다 */
+.thumb { -webkit-touch-callout: none; touch-action: pan-x; }
+.review-strip.sorting .thumb { transition: transform .18s var(--ease-out); }
+.review-strip.sorting .thumb.dragging { z-index: 2; opacity: 1; outline: 2px solid var(--accent); box-shadow: 0 10px 22px rgba(0, 0, 0, .65); transition: none; }
 .thumb span { position: absolute; left: 3px; bottom: 3px; min-width: 16px; padding: 0 3px; border-radius: 4px; background: rgba(0,0,0,.75); font-size: 11px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
 .thumb .warn { left: auto; right: 3px; background: var(--warn); color: #2a1c00; font-weight: 800; }
 .thumb.add { width: 44px; display: grid; place-items: center; color: var(--muted); outline: 1.5px dashed #46474d; opacity: 1; }
@@ -267,6 +271,10 @@ input { caret-color: var(--accent); }
 .storage h3 { font-size: 15px; font-weight: 700; }
 .storage .storage-total { color: var(--text); font-size: 15px; margin: 0; }
 .storage .storage-total b { font-size: 22px; font-variant-numeric: tabular-nums; margin-right: 4px; }
+.storage-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 4px 0 6px; font-size: 14px; }
+.storage-facts dt { color: var(--muted); }
+.storage-facts dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.storage-facts small { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; line-height: 1.4; }
 
 /* 내보내기 시트 */
 .name-field { display: flex; align-items: center; min-height: 52px; padding: 0 14px; border-radius: 14px; background: #0f1012; border: 1px solid var(--line); }

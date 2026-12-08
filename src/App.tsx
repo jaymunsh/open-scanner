@@ -16,7 +16,7 @@ import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import type { Warn } from './scan/quality';
 import { detectText, useLiveQuad } from './scan/useLiveQuad';
 import { makePdf } from './pdf';
-import { addPage, DEFAULT_SPACE, defaultSpace, deletePages, getPage, getPages, listDocs, listPages, listSpaces, putDoc, putSpace, type Doc, type Page, type Space } from './store';
+import { addPage, DEFAULT_SPACE, defaultSpace, getPage, getPages, listDocs, listPages, listSpaces, purgeTrash, putDoc, putSpace, restorePages, trashPages, type Doc, type Page, type Space } from './store';
 import { rotateJpeg } from './utils/image';
 import { timestampName } from './utils/share';
 
@@ -25,6 +25,8 @@ const STACK_FRAMES = 4; // 겹쳐 찍기 장수. ponytail: iPhone에서 느리�
 type Thumb = { id: string; url: string; warn?: boolean };
 const toThumb = (p: Page): Thumb => ({ id: p.id, url: URL.createObjectURL(p.thumb), warn: !!p.dewarpFail });
 const UNDO_MS = 6000; // 지운 쪽을 되돌릴 수 있는 시간
+const DRAG_PRESS_MS = 350; // 썸네일을 이만큼 누르고 있으면 끌어서 순서를 바꾼다
+const STRIP_GAP = 8; // 썸네일 사이 간격 (styles.css의 .review-strip gap)
 /** 쪽을 고쳤지만 아직 PDF를 다시 만들지 못한 문서의 id. 고치는 도중 앱이 꺼지면 다음 실행 때 맞춘다. */
 const STALE = 'os-stale';
 const stale = (id: string | null) => { try { if (id) localStorage.setItem(STALE, id); else localStorage.removeItem(STALE); } catch { /* 저장 불가 */ } };
@@ -116,7 +118,7 @@ const AUTO_HINT: Record<AutoState, string> = {
 
 
 type Viewing = { id: string; url: string; index: number; note?: string; filter?: Filter; original: boolean /* 촬영 원본이 남아 있나 */ };
-/** 방금 지운 쪽들. 되돌릴 수 있게 화면에서만 숨겨 두고, 시간이 지나면 저장소에서 실제로 지운다. */
+/** 방금 지운 쪽들. 저장소에는 '지움 표시'만 해 두고(앱이 꺼져도 남는다), 되돌릴 시간이 지나면 실제로 지운다. */
 type Removed = { items: { t: Thumb; index: number }[]; label: string };
 /** 보관함에서 어느 화면을 보고 있었나 (view: 연 공간, null이면 공간 목록) */
 type LibView = { view: string | null };
@@ -172,9 +174,12 @@ export default function App() {
   const reloadSpaces = () => listSpaces().then(setSpaces);
 
   useEffect(() => {
-    listPages().then((ps) => setThumbs(ps.map(toThumb))).catch(() => setMessage('저장된 페이지를 불러오지 못했습니다.'));
+    // 지난번에 지우고 되돌리지 않은 채 꺼졌으면 그 쪽부터 정리한다 (그 뒤에 쪽 목록·PDF를 맞춘다)
+    purgeTrash().catch(() => {}).then(() => {
+      listPages().then((ps) => setThumbs(ps.map(toThumb))).catch(() => setMessage('저장된 페이지를 불러오지 못했습니다.'));
+      repairStale().catch(() => {});
+    });
     reloadSpaces().catch(() => {});
-    repairStale().catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -189,7 +194,7 @@ export default function App() {
     return () => clearTimeout(t);
   }, [undo]);
 
-  // 앱을 떠나면 되돌리기는 끝: 숨겨 둔 쪽을 실제로 지운다 (안 그러면 다음에 켤 때 되살아난다)
+  // 앱을 떠나면 되돌리기는 끝: 표시해 둔 쪽을 실제로 지운다 (여기서 못 지워도 지움 표시가 남아 다음에 켤 때 지운다)
   useEffect(() => {
     const onHide = () => { if (document.visibilityState === 'hidden') flushUndo(); };
     document.addEventListener('visibilitychange', onHide);
@@ -197,14 +202,14 @@ export default function App() {
   }, []);
 
   function hold(r: Removed) { undoRef.current = r; setUndo(r); }
-  /** 되돌릴 시간이 지났거나 쪽 목록을 확정해야 할 때: 숨겨 둔 쪽을 실제로 지운다 */
+  /** 되돌릴 시간이 지났거나 쪽 목록을 확정해야 할 때: 지움 표시해 둔 쪽을 실제로 지운다 */
   async function flushUndo() {
     const u = undoRef.current;
     if (!u) return;
     undoRef.current = null;
     setUndo(null);
     u.items.forEach(({ t }) => URL.revokeObjectURL(t.url));
-    await deletePages(u.items.map(({ t }) => t.id)).catch(() => {}); // 실패하면 다음에 켤 때 '찍는 중'으로 되살아난다
+    await purgeTrash(u.items.map(({ t }) => t.id)).catch(() => {}); // 실패해도 지움 표시가 남아 다음에 켤 때 지운다
   }
 
   /** 한 번에 하나의 무거운 작업만. 진행 중이면 false. */
@@ -417,19 +422,115 @@ export default function App() {
     refreshViewing(n);
   }, '돌리지 못했습니다.');
 
-  async function move(dir: -1 | 1) {
-    if (!viewing) return;
-    const i = viewing.index, j = i + dir;
-    if (j < 0 || j >= thumbs.length) return;
-    const [a, b] = await Promise.all([getPage(thumbs[i].id), getPage(thumbs[j].id)]);
-    if (!a || !b) return;
-    [a.createdAt, b.createdAt] = [b.createdAt, a.createdAt];
-    await addPage(a);
-    await addPage(b);
+  /**
+   * from번째 쪽을 to번째 자리로 옮긴다. 순서는 createdAt이라, 옮긴 쪽 하나만 새 이웃 사이의 값으로 고쳐 쓴다.
+   * 같은 틈에서 수십 번 옮겨 사이 값이 더 안 나오면 전체를 다시 매긴다.
+   */
+  const reorder = (from: number, to: number) => exclusive(async () => {
+    const list = [...thumbsRef.current];
+    if (from === to || !list[from] || to < 0 || to >= list.length) return;
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    const key = (t?: Thumb) => (t ? getPage(t.id).then((p) => p?.createdAt) : undefined);
+    const [page, a, b] = await Promise.all([getPage(moved.id), key(list[to - 1]), key(list[to + 1])]);
+    if (!page) return;
+    const k = a !== undefined && b !== undefined ? (a + b) / 2 : a !== undefined ? a + 1 : b! - 1;
+    if (a !== undefined && b !== undefined && !(a < k && k < b)) {
+      const base = nextOrder(), pages = new Map((await getPages(list.map((t) => t.id))).map((p) => [p.id, p]));
+      for (const [n, t] of list.entries()) { const p = pages.get(t.id); if (p) await addPage({ ...p, createdAt: base + n }); }
+      lastOrder = base + list.length;
+    } else await addPage({ ...page, createdAt: k });
     touch();
-    setThumbs((ts) => { const n = [...ts]; [n[i], n[j]] = [n[j], n[i]]; return n; });
-    setViewing({ ...viewing, index: j });
+    setThumbs(list);
+    setViewing((v) => v && { ...v, index: Math.max(0, list.findIndex((t) => t.id === v.id)) }); // 보고 있던 쪽을 따라간다
+  }, '순서를 바꾸지 못했습니다.');
+
+  const move = (dir: -1 | 1) => viewing && reorder(viewing.index, viewing.index + dir);
+
+  // 썸네일을 길게 눌러 끌어 순서 바꾸기
+  const [drag, setDrag] = useState<{ from: number; over: number; dx: number; w: number } | null>(null);
+  const dragRef = useRef<{ id: number; x0: number; y0: number; from: number; over: number; active: boolean; timer: number; mids: number[]; scroll0: number } | null>(null);
+  const dragged = useRef(false); // 방금 끌어 놓았다: 뒤따르는 click으로 쪽이 열리지 않게
+
+  function dragStart(e: React.PointerEvent, from: number) {
+    if (busy || thumbs.length < 2 || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    dragStop();
+    const strip = reviewStripRef.current!, id = e.pointerId;
+    const d = {
+      id, x0: e.clientX, y0: e.clientY, from, over: from, active: false, mids: [] as number[], scroll0: 0,
+      timer: window.setTimeout(() => {
+        d.active = true;
+        d.scroll0 = strip.scrollLeft;
+        const kids = [...strip.children].slice(0, thumbsRef.current.length).map((c) => c.getBoundingClientRect());
+        d.mids = kids.map((r) => r.left + r.width / 2);
+        try { strip.setPointerCapture(id); } catch { /* 이미 끝난 터치 */ }
+        navigator.vibrate?.(10);
+        setDrag({ from, over: from, dx: 0, w: kids[from].width + STRIP_GAP });
+      }, DRAG_PRESS_MS),
+    };
+    dragRef.current = d;
   }
+  function dragMove(e: React.PointerEvent) {
+    const d = dragRef.current, strip = reviewStripRef.current;
+    if (!d || !strip || e.pointerId !== d.id) return;
+    if (!d.active) { // 누른 채 움직였다: 끌기가 아니라 줄 넘기기
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 8) dragStop();
+      return;
+    }
+    // 가장자리에 닿으면 줄을 넘긴다. ponytail: 손가락이 움직일 때만 넘어간다. 쪽이 아주 많아 불편하면 rAF로 계속 넘기기
+    const box = strip.getBoundingClientRect();
+    if (e.clientX < box.left + 36) strip.scrollLeft -= 14;
+    else if (e.clientX > box.right - 36) strip.scrollLeft += 14;
+    const dx = e.clientX - d.x0 + (strip.scrollLeft - d.scroll0);
+    const mid = d.mids[d.from] + dx;
+    let over = d.from;
+    d.mids.forEach((m, j) => {
+      if (j < d.from && mid < m) over = Math.min(over, j);
+      if (j > d.from && mid > m) over = Math.max(over, j);
+    });
+    d.over = over;
+    setDrag((g) => g && { ...g, over, dx });
+  }
+  function dragStop() {
+    const d = dragRef.current;
+    if (d) clearTimeout(d.timer);
+    dragRef.current = null;
+    setDrag(null);
+    return d;
+  }
+  function dragEnd(e: React.PointerEvent) {
+    if (dragRef.current?.id !== e.pointerId) return;
+    const d = dragStop();
+    if (!d?.active) return;
+    dragged.current = true;
+    setTimeout(() => { dragged.current = false; }, 50);
+    reorder(d.from, d.over);
+  }
+  /** 끄는 동안 썸네일들이 비켜나는 거리 */
+  const dragShift = (i: number) => (!drag ? undefined
+    : i === drag.from ? `translateX(${drag.dx}px) scale(1.08)`
+      : drag.from < drag.over && i > drag.from && i <= drag.over ? `translateX(${-drag.w}px)`
+        : drag.over < drag.from && i >= drag.over && i < drag.from ? `translateX(${drag.w}px)` : undefined);
+
+  // 끄는 동안에는 줄이 손가락을 따라 스크롤되지 않게 한다 (iOS는 touchmove를 막아야 한다)
+  const reviewing = !!viewing && tool !== 'filter';
+  useEffect(() => {
+    const strip = reviewStripRef.current;
+    if (!strip) return;
+    const hold = (e: TouchEvent) => { if (dragRef.current?.active) e.preventDefault(); };
+    strip.addEventListener('touchmove', hold, { passive: false });
+    return () => strip.removeEventListener('touchmove', hold);
+  }, [reviewing]);
+
+  // 처음 여러 쪽을 검토할 때 한 번: 끌어서 순서를 바꿀 수 있다고 알린다
+  useEffect(() => {
+    if (!reviewing || thumbs.length < 2) return;
+    try {
+      if (localStorage.getItem('os-hint-drag')) return;
+      localStorage.setItem('os-hint-drag', '1');
+    } catch { return; }
+    setMessage('썸네일을 길게 눌러 끌면 순서를 바꿀 수 있어요');
+  }, [reviewing, thumbs.length]);
 
   /** 쪽 삭제: 바로 사라지되 몇 초 동안 되돌릴 수 있다 */
   const remove = () => exclusive(async () => {
@@ -439,6 +540,7 @@ export default function App() {
     await flushUndo(); // 앞서 지운 쪽은 이제 확정
     const t = thumbs.find((x) => x.id === id);
     if (!t) return;
+    await trashPages([id]);
     touch();
     const rest = thumbs.filter((x) => x.id !== id);
     setThumbs(rest);
@@ -454,6 +556,7 @@ export default function App() {
     await flushUndo();
     const items = thumbsRef.current.map((t, index) => ({ t, index }));
     if (!items.length) return;
+    await trashPages(items.map(({ t }) => t.id));
     setThumbs([]);
     close();
     setMessage(null);
@@ -465,6 +568,7 @@ export default function App() {
     if (!u) return;
     undoRef.current = null;
     setUndo(null);
+    await restorePages(u.items.map(({ t }) => t.id));
     touch();
     const list = [...thumbsRef.current];
     for (const { t, index } of u.items) list.splice(Math.min(index, list.length), 0, t);
@@ -737,10 +841,27 @@ export default function App() {
               ))}
             </div>
           ) : (
-            <div className="review-strip" ref={reviewStripRef} aria-label="찍은 페이지">
+            <div
+              className={drag ? 'review-strip sorting' : 'review-strip'}
+              ref={reviewStripRef}
+              aria-label="찍은 페이지"
+              onPointerMove={dragMove}
+              onPointerUp={dragEnd}
+              onPointerCancel={dragStop}
+            >
               {thumbs.map((t, i) => (
-                <button key={t.id} className="thumb" aria-current={i === viewing.index} onClick={() => open(i)} aria-label={`${i + 1}쪽 보기`}>
-                  <img src={t.url} alt="" />
+                <button
+                  key={t.id}
+                  className={drag?.from === i ? 'thumb dragging' : 'thumb'}
+                  style={{ transform: dragShift(i) }}
+                  aria-current={i === viewing.index}
+                  onClick={() => { if (!dragged.current) open(i); }}
+                  onPointerDown={(e) => dragStart(e, i)}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label={`${i + 1}쪽 보기`}
+                  title="길게 눌러 끌면 순서를 바꿉니다"
+                >
+                  <img src={t.url} alt="" draggable={false} />
                   <span>{i + 1}</span>
                   {t.warn && <span className="warn" title="휜 페이지 펴기 실패">!</span>}
                 </button>

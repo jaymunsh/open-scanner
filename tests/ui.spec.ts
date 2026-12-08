@@ -149,7 +149,7 @@ test('짧은 화면: 카메라 영상과 인식 사각형이 같은 자리에 �
 test('흔들린 사진: 모서리 맞추기 화면 위 배너로 알리고, 다시 찍기로 닫는다', async ({ page }) => {
   // 카메라 대신 흐리게 그린 문서 사진을 비춘다
   await page.addInitScript(() => {
-    navigator.mediaDevices.getUserMedia = async () => {
+    MediaDevices.prototype.getUserMedia = async () => {
       const img = new Image();
       img.src = '/tests/fixtures/document.jpg';
       await img.decode();
@@ -180,7 +180,7 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   });
   // 가상 카메라 대신 종이 사진을 비추는 스트림
   await ctx.addInitScript(() => {
-    navigator.mediaDevices.getUserMedia = async () => {
+    MediaDevices.prototype.getUserMedia = async () => {
       const img = new Image();
       img.src = '/tests/fixtures/document.jpg';
       await img.decode();
@@ -240,6 +240,15 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await shot('04-camera-with-pages');
   await openPage(page, 1);
   await shot('05-review');
+  // 썸네일을 길게 눌러 끄는 중 (제자리에 놓아 순서는 그대로 둔다)
+  const t0 = (await page.locator('.review-strip .thumb').nth(0).boundingBox())!, t2 = (await page.locator('.review-strip .thumb').nth(2).boundingBox())!;
+  await page.mouse.move(t0.x + t0.width / 2, t0.y + t0.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(500);
+  await page.mouse.move(t2.x + t2.width / 2 + 10, t0.y + t0.height / 2 - 4, { steps: 6 });
+  await shot('05c-review-drag');
+  await page.mouse.move(t0.x + t0.width / 2, t0.y + t0.height / 2, { steps: 6 });
+  await page.mouse.up();
   await B('필터').click();
   await shot('06-review-filter');
   await B('필터').click();

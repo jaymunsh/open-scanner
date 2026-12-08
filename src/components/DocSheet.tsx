@@ -7,7 +7,7 @@ import { SendToPc } from './SendToPc';
 import { cleanName, Sheet } from './Sheet';
 
 export const docFile = (d: Doc) => new File([d.blob], `${d.name}.pdf`, { type: 'application/pdf' });
-export const fmtSize = (bytes: number) => `${(bytes / 1e6).toFixed(1)}MB`;
+export const fmtSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)}GB` : `${(bytes / 1e6).toFixed(1)}MB`);
 
 type Props = {
   title: string;

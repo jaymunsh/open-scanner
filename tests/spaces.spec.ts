@@ -296,7 +296,7 @@ test('데이터 이전: 예전 버전(v2)에서 찍던 쪽과 만든 PDF가 하�
   await expect(cards(page).first()).toContainText('3쪽');
   await expect(cards(page).first().locator('img')).toBeVisible();
 
-  // 저장소: 버전 3, 문서마다 기본 공간, PDF 내용 그대로
+  // 저장소: 버전 4, 문서마다 기본 공간, PDF 내용 그대로
   const state = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((res) => { const r = indexedDB.open('open-scanner'); r.onsuccess = () => res(r.result); });
     const all = <T,>(s: string) => new Promise<T[]>((res) => { const r = db.transaction(s).objectStore(s).getAll(); r.onsuccess = () => res(r.result); });
@@ -308,7 +308,7 @@ test('데이터 이전: 예전 버전(v2)에서 찍던 쪽과 만든 PDF가 하�
       pages: (await all<{ id: string }>('pages')).map((p) => p.id),
     };
   });
-  expect(state.version).toBe(3);
+  expect(state.version).toBe(4);
   expect(state.spaces).toEqual(['default:기본']);
   expect(state.docs).toEqual(['old-doc-0:default:%PDF-1.4 legacy doc 0', 'old-doc-1:default:%PDF-1.4 legacy doc 1']);
   expect(state.pages).toEqual(['old-page-1', 'old-page-2']);
@@ -485,4 +485,118 @@ test('저장 용량: 쓴 용량을 보여 주고, 원본 사진을 지워 줄인
   await expect(storage.getByRole('status')).toContainText('비웠어요');
   await expect(storage.getByRole('button', { name: /원본 사진 지워 비우기/ })).toBeDisabled();
   expect(await originals()).toBe(0);
+});
+
+test('쪽을 지우고 되돌리지 않은 채 앱이 꺼져도, 다음에 켜면 지운 쪽은 되살아나지 않는다', async ({ page }) => {
+  await page.goto(DEV);
+  await addPhoto(page);
+  await addPhoto(page);
+  await addPhoto(page);
+  const stored = () => page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((res) => { const r = indexedDB.open('open-scanner'); r.onsuccess = () => res(r.result); });
+    const keys = (s: string) => new Promise<number>((res) => { const r = db.transaction(s).objectStore(s).getAllKeys(); r.onsuccess = () => res(r.result.length); });
+    const out = { pages: await keys('pages'), trash: await keys('trash') };
+    db.close();
+    return out;
+  });
+  await openPage(page, 1);
+  await page.getByRole('button', { name: '삭제' }).click();
+  await expectPages(page, 2);
+  // 지움 표시가 저장소에 먼저 남는다 (쪽 자체는 되돌릴 수 있게 아직 있다)
+  await expect.poll(stored).toEqual({ pages: 3, trash: 1 });
+
+  // 되돌리기가 떠 있는 동안 꺼졌다가 다시 켜짐: 표시된 쪽을 정리하고 2쪽만 보인다
+  await page.reload();
+  await expectPages(page, 2);
+  await expect.poll(stored).toEqual({ pages: 2, trash: 0 });
+
+  // 되돌리면 표시가 없어지고, 꺼졌다 켜도 그대로 있다
+  await openPage(page, 0);
+  await page.getByRole('button', { name: '삭제' }).click();
+  await expectPages(page, 1);
+  await page.getByRole('button', { name: '되돌리기' }).click();
+  await expectPages(page, 2);
+  await expect.poll(stored).toEqual({ pages: 2, trash: 0 });
+  await page.reload();
+  await expectPages(page, 2);
+
+  // 저장한 문서에서 지우다 꺼진 경우: 문서의 쪽수와 PDF도 맞춰진다
+  await saveDoc(page, '두 쪽');
+  await openSpace(page, '기본');
+  await lib(page).getByRole('button', { name: '두 쪽 열기' }).click();
+  await page.locator('.page-view').getByRole('button', { name: '삭제' }).click();
+  await expect(page.locator('.page-view .header-title')).toHaveText(/^1 \/ 1/);
+  await page.reload();
+  await expectPages(page, 0); // 지운 쪽이 '찍는 중'으로 새어 나오지 않는다
+  await openSpace(page, '기본');
+  await expect(cards(page)).toContainText('1쪽');
+  await expect.poll(stored).toEqual({ pages: 1, trash: 0 });
+});
+
+test('끌어서 순서 바꾸기: 썸네일을 길게 눌러 끌면 그 자리로 옮겨지고, 새로고침 뒤에도 남는다', async ({ page }) => {
+  await page.goto(DEV);
+  // 1쪽: 카메라(가로로 긴 가상 화면), 2~3쪽: 세로 문서
+  await page.getByRole('button', { name: '촬영' }).click();
+  await page.getByRole('button', { name: '확인' }).click();
+  await expectPages(page, 1, 20_000);
+  await addPhoto(page);
+  await addPhoto(page);
+  await openPage(page, 0);
+  const thumbs = page.locator('.review-strip .thumb:not(.add)');
+  /** 썸네일이 가로로 긴가 (쪽 순서 확인용) */
+  const wide = () => thumbs.evaluateAll((els) => els.map((e) => { const i = e.querySelector('img')!; return i.naturalWidth > i.naturalHeight; }));
+  expect(await wide()).toEqual([true, false, false]);
+
+  const center = async (i: number) => { const b = (await thumbs.nth(i).boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  // 짧게 누르고 움직이면 끌기가 아니다 (줄 넘기기): 순서 그대로
+  let a = await center(0), c = await center(2);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(c.x + 20, c.y, { steps: 4 });
+  await page.mouse.up();
+  expect(await wide()).toEqual([true, false, false]);
+
+  // 길게 누른 뒤 끝으로 끈다: 1쪽이 3쪽 자리로
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.waitForTimeout(500);
+  await expect(page.locator('.review-strip')).toHaveClass(/sorting/);
+  await page.mouse.move(c.x + 20, c.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(wide).toEqual([false, false, true]);
+  await expect(page.locator('.page-view .header-title')).toHaveText('3 / 3'); // 보고 있던 쪽을 따라간다
+
+  // 가운데로: 3쪽을 2쪽 자리로
+  a = await center(2); c = await center(1);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.waitForTimeout(500);
+  await page.mouse.move(c.x - 6, c.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(wide).toEqual([false, true, false]);
+
+  await page.reload();
+  await openPage(page, 0);
+  await expect.poll(wide).toEqual([false, true, false]);
+  // 앞/뒤 버튼도 같은 방식으로 옮긴다
+  await openPage(page, 1);
+  await page.getByRole('button', { name: '앞으로 옮기기' }).click();
+  await expect.poll(wide).toEqual([true, false, false]);
+});
+
+test('설정의 저장 공간: 기기에 남은 공간과 보관 방식을 보여 주고, 안전하게 보관하기를 요청한다', async ({ page }) => {
+  await page.addInitScript(() => {
+    let kept = false;
+    StorageManager.prototype.estimate = async () => ({ usage: 0.5e9, quota: 2.6e9 });
+    StorageManager.prototype.persisted = async () => kept;
+    StorageManager.prototype.persist = async () => (kept = true);
+  });
+  await page.goto(DEV);
+  await page.getByRole('button', { name: '설정' }).click();
+  const storage = page.getByRole('region', { name: '저장 공간' });
+  await expect(storage).toContainText('남은 공간약 2.1GB');
+  await expect(storage).toContainText('임시 보관');
+  await storage.getByRole('button', { name: /안전하게 보관하기/ }).click();
+  await expect(storage).toContainText('안전하게 보관 중');
+  await expect(storage.getByRole('button', { name: /안전하게 보관하기/ })).toHaveCount(0);
 });

@@ -57,14 +57,15 @@ export const docTime = (d: Doc) => d.updatedAt ?? d.createdAt;
 const STORE = 'pages';
 const DOCS = 'docs';
 const SPACES = 'spaces';
+const TRASH = 'trash'; // 지운다고 표시해 둔 쪽의 id. 되돌릴 시간이 지나면(또는 다음에 켤 때) 실제로 지운다
 let dbp: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
   dbp ??= new Promise((res, rej) => {
-    const r = indexedDB.open('open-scanner', 3);
+    const r = indexedDB.open('open-scanner', 4); // 4: trash 저장소 추가 (데이터는 그대로)
     r.onupgradeneeded = (e) => {
       const d = r.result, t = r.transaction!;
-      for (const name of [STORE, DOCS, SPACES]) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: 'id' });
+      for (const name of [STORE, DOCS, SPACES, TRASH]) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: 'id' });
       if (e.oldVersion < 3) {
         // v3: 작업 공간. 그전에 만든 PDF는 모두 '기본' 공간으로 옮긴다.
         // 찍던 쪽(pages)은 손대지 않는다: 어느 문서에도 들어 있지 않은 쪽이 곧 '찍는 중인 새 문서'다.
@@ -104,12 +105,13 @@ async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRe
  * ponytail: 찍는 중인 쪽을 찾으려고 문서 목록을 다 읽는다. 문서가 수백 개를 넘어 느려지면 pages에 docId 색인을 둔다.
  */
 export async function listPages(doc?: Doc | null): Promise<Page[]> {
-  const t = (await db()).transaction([STORE, DOCS], 'readonly');
+  const t = (await db()).transaction([STORE, DOCS, TRASH], 'readonly');
   const s = t.objectStore(STORE);
   const pages: Page[] = [];
+  const gone = t.objectStore(TRASH).getAllKeys(); // 지운다고 표시한 쪽은 뺀다 (요청은 보낸 순서대로 끝난다)
   const load = (ids: IDBValidKey[]) => ids.forEach((id) => {
     const r = s.get(id) as IDBRequest<Page | undefined>;
-    r.onsuccess = () => { if (r.result) pages.push(r.result); };
+    r.onsuccess = () => { if (r.result && !gone.result.includes(id)) pages.push(r.result); };
   });
   if (doc) load(doc.pageIds ?? []);
   else {
@@ -126,9 +128,28 @@ export async function listPages(doc?: Doc | null): Promise<Page[]> {
 export const getPages = (ids: string[]) => listPages({ pageIds: ids } as Doc);
 export const addPage = (p: Page) => run('readwrite', (s) => s.put(p));
 export const getPage = (id: string) => run('readonly', (s) => s.get(id) as IDBRequest<Page | undefined>);
-export async function deletePages(ids: string[]) {
-  const t = (await db()).transaction(STORE, 'readwrite');
-  for (const id of ids) t.objectStore(STORE).delete(id);
+
+/** 쪽을 지운다고 표시만 한다. 쪽은 그대로 있어 되돌릴 수 있고, 앱이 꺼져도 표시는 남는다. */
+export async function trashPages(ids: string[]) {
+  const t = (await db()).transaction(TRASH, 'readwrite');
+  for (const id of ids) t.objectStore(TRASH).put({ id });
+  await done(t);
+}
+/** 지움 표시를 거둔다 (되돌리기) */
+export async function restorePages(ids: string[]) {
+  const t = (await db()).transaction(TRASH, 'readwrite');
+  for (const id of ids) t.objectStore(TRASH).delete(id);
+  await done(t);
+}
+/** 표시해 둔 쪽을 실제로 지운다. ids를 안 주면 표시된 것 전부(앱을 켤 때: 지난번에 되돌리지 않은 채 꺼진 것 정리). */
+export async function purgeTrash(ids?: string[]) {
+  const t = (await db()).transaction([STORE, TRASH], 'readwrite');
+  const kill = (keys: IDBValidKey[]) => keys.forEach((k) => { t.objectStore(STORE).delete(k); t.objectStore(TRASH).delete(k); });
+  if (ids) kill(ids);
+  else {
+    const r = t.objectStore(TRASH).getAllKeys();
+    r.onsuccess = () => kill(r.result);
+  }
   await done(t);
 }
 
@@ -213,4 +234,13 @@ export async function stripOriginals(docs: Doc[]) {
     };
   }
   await done(t);
+}
+
+/** 브라우저가 알려 주는 저장 한도와 보관 방식. 알려 주지 않는 브라우저면 null */
+export type Device = { free: number | null; persisted: boolean | null };
+export async function device(): Promise<Device> {
+  const st = navigator.storage;
+  const e = await st?.estimate?.().catch(() => null);
+  const persisted = (await st?.persisted?.().catch(() => null)) ?? null;
+  return { free: e?.quota != null && e.usage != null ? Math.max(0, e.quota - e.usage) : null, persisted };
 }

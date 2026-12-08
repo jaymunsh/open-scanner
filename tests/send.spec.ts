@@ -76,7 +76,7 @@ test('PC 화면의 QR을 카메라로 비추면 연결되고, 고른 폴더에 �
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const phone = await ctx.newPage();
   await phone.addInitScript((svg) => {
-    navigator.mediaDevices.getUserMedia = async () => {
+    MediaDevices.prototype.getUserMedia = async () => {
       const c = document.createElement('canvas');
       c.width = 1280; c.height = 960;
       const g = c.getContext('2d')!;

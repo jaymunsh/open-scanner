@@ -4,6 +4,7 @@ import { expect, type Page } from '@playwright/test';
 export const PORT = Number(process.env.TEST_PORT ?? 5195);
 export const DEV = `http://127.0.0.1:${PORT}`;
 export const PREVIEW = `http://127.0.0.1:${PORT + 1}`;
+// 가짜 카메라는 MediaDevices.prototype.getUserMedia에 심는다 (navigator.mediaDevices에 직접 심으면 WebKit에서 가끔 사라진다: iphone.spec.ts)
 export const fixture = 'tests/fixtures/document.jpg'; // 카메라로 찍은 듯한 A4, 왼쪽에 그림자
 export const A4 = 210 / 297;
 

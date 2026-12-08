@@ -1,7 +1,7 @@
-// 설정: 앱 기본 필터, 저장 공간(쓴 용량 보기, 촬영 원본 지워 비우기).
+// 설정: 앱 기본 필터, 저장 공간(쓴 용량·남은 공간·보관 방식 보기, 촬영 원본 지워 비우기).
 import { useEffect, useState } from 'react';
 import { FILTERS, type Filter } from '../scan/enhance';
-import { listDocs, stripOriginals, usage, type Usage } from '../store';
+import { device, listDocs, stripOriginals, usage, type Device, type Usage } from '../store';
 import { fmtSize } from './DocSheet';
 import { Sheet } from './Sheet';
 
@@ -9,12 +9,20 @@ type Props = { filter: Filter; onFilter: (f: Filter) => void; onClose: () => voi
 
 export function Settings({ filter, onFilter, onClose }: Props) {
   const [used, setUsed] = useState<Usage | null>(null);
+  const [dev, setDev] = useState<Device | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  const measure = () => usage().then(setUsed, () => setNote('쓴 용량을 재지 못했습니다.'));
+  const measure = () => Promise.all([usage().then(setUsed, () => setNote('쓴 용량을 재지 못했습니다.')), device().then(setDev)]);
   useEffect(() => { measure(); }, []);
+
+  /** 브라우저에 '공간이 모자라도 지우지 말라'고 요청한다. 들어줄지는 브라우저가 정한다(홈 화면에 추가한 앱이면 잘 들어준다). */
+  async function keep() {
+    const ok = await navigator.storage?.persist?.().catch(() => false);
+    setNote(ok ? '이제 브라우저가 스캔을 마음대로 지우지 않아요' : '브라우저가 아직 허락하지 않았어요. 홈 화면에 추가해 쓰면 대개 허락돼요.');
+    setDev(await device());
+  }
 
   async function strip() {
     const freed = used?.originals ?? 0;
@@ -57,6 +65,19 @@ export function Settings({ filter, onFilter, onClose }: Props) {
           <>
             <p className="storage-total"><b>{fmtSize(used.bytes)}</b> 쓰는 중</p>
             <p>문서 {used.docs}개 · 쪽 {used.pages}장 · 그중 저장한 문서의 원본 사진 {fmtSize(used.originals)}</p>
+            {dev && (
+              <dl className="storage-facts">
+                <dt>남은 공간</dt>
+                <dd>{dev.free === null ? '이 브라우저는 알려 주지 않아요' : <>약 {fmtSize(dev.free)} <small>브라우저가 이 앱에 허락한 한도 기준</small></>}</dd>
+                <dt>보관 방식</dt>
+                <dd>
+                  {dev.persisted === null ? '이 브라우저는 알려 주지 않아요'
+                    : dev.persisted ? <>안전하게 보관 중 <small>기기 공간이 모자라도 브라우저가 지우지 않아요</small></>
+                      : <>임시 보관 <small>기기 공간이 모자라면 브라우저가 스캔을 지울 수 있어요</small></>}
+                </dd>
+              </dl>
+            )}
+            {dev?.persisted === false && <button className="sheet-btn" onClick={keep}>안전하게 보관하기<small>브라우저에 스캔을 지우지 말라고 요청해요</small></button>}
             <button className="sheet-btn" disabled={!used.originals} onClick={() => setAsking(true)}>
               원본 사진 지워 비우기
               <small>{used.originals
