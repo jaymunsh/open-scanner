@@ -85,7 +85,7 @@ input { caret-color: var(--accent); }
   background: rgba(12, 13, 15, .78); color: var(--text); font-size: 13.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   animation: rise .25s var(--ease-out);
 }
-.hint { top: 12px; }
+.hint { top: 44px; } /* 인식 상태 줄(위 12~32px) 아래 줄. 둘이 같이 떠도 겹치지 않는다 */
 .toast { bottom: 14px; white-space: normal; text-align: center; border-radius: 14px; }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 6px); } }
 .shutter-flash { position: absolute; inset: 0; background: #fff; pointer-events: none; animation: flash .32s ease-out forwards; }
@@ -96,7 +96,7 @@ input { caret-color: var(--accent); }
 .detect-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px rgba(0,0,0,.35); flex: none; }
 .detect-status.running i { background: var(--accent); }
 .detect-status.loading i { background: var(--warn); animation: blink 1s ease-in-out infinite alternate; }
-.detect-status.loading span { padding: 2px 8px; border-radius: 8px; background: rgba(12,13,15,.7); }
+.detect-status span:not(.sr-only) { min-width: 0; padding: 2px 8px; border-radius: 8px; background: rgba(12,13,15,.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .detect-status.error { min-height: 32px; padding: 6px 10px; border-radius: 10px; background: rgba(60, 18, 14, .85); color: #ffc4b9; }
 @keyframes blink { to { opacity: .3; } }
 .app-version { position: absolute; right: 8px; bottom: 6px; color: var(--muted); font-size: 10px; opacity: .55; pointer-events: none; font-variant-numeric: tabular-nums; }
@@ -176,8 +176,8 @@ input { caret-color: var(--accent); }
 .tool { min-height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11.5px; color: var(--text); }
 .tool[aria-pressed="true"] { color: var(--accent); }
 .tool.danger { color: var(--danger); }
-.tool.order > span { display: flex; }
-.tool.order button { width: 44px; height: 32px; display: grid; place-items: center; border-radius: 8px; }
+.tool.order > span { display: flex; align-items: center; height: 24px; }
+.tool.order button { width: 44px; height: 44px; margin: -10px 0; /* 누르는 영역은 44px, 줄 높이는 아이콘(24px)과 같게 */ display: grid; place-items: center; border-radius: 8px; }
 .tool.order button:active { background: var(--surface-2); }
 .tool.order button:first-child { margin-right: -8px; }
 .tool-panel { height: 72px; align-items: center; }

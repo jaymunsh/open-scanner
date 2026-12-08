@@ -152,6 +152,18 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await expect(page.locator('.live-quad polygon')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: '자동' }).click();
   await shot('02-camera');
+  // 인식 상태와 안내 알약이 겹치지 않는다 (좁은 iPhone 375pt에서도)
+  for (const width of [390, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    // 가장 긴 상태 문구가 떠 있는 경우를 흉내 낸다
+    await page.locator('.detect-status > span').evaluate((e) => { e.removeAttribute('class'); e.textContent = '인식 중 · AI 대신 OpenCV(AI 모델 받기 실패(HTTP 404))'; });
+    const [st, hint] = [await page.locator('.detect-status').boundingBox(), await page.locator('.hint').boundingBox()];
+    if (st && hint) expect(st.y + st.height <= hint.y || hint.y + hint.height <= st.y, `${width}pt에서 겹침`).toBe(true);
+  }
+  await shot('02b-camera-375');
+  await page.reload(); // 흉내 낸 글자를 지운다
+  await expect(page.locator('.live-quad polygon')).toBeVisible({ timeout: 30_000 });
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: '자동' }).click();
   await page.getByRole('button', { name: '촬영' }).click();
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
