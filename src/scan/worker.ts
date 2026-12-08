@@ -113,6 +113,18 @@ const ops = {
     const m = await decode(blob);
     try { return { width: m.cols, height: m.rows, ...find(m, book) }; } finally { m.delete(); }
   },
+  /** PC로 보내기 연결: 카메라 프레임에서 QR 글자를 읽는다. 없으면 빈 문자열 */
+  qr: async (img: ImageData) => {
+    const m = cv.matFromImageData(img);
+    const gray = new cv.Mat(), points = new cv.Mat(), straight = new cv.Mat();
+    const d = new cv.QRCodeDetector();
+    try {
+      cv.cvtColor(m, gray, cv.COLOR_RGBA2GRAY);
+      return d.detectAndDecode(gray, points, straight) as string;
+    } finally {
+      [m, gray, points, straight, d].forEach((x) => x.delete());
+    }
+  },
   /** 평가용: 글줄 직선도 (각 글줄을 직선으로 맞췄을 때 남는 오차) */
   measure: async (blob: Blob) => {
     const m = await decode(blob);

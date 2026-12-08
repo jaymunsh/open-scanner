@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { grabFrames } from './camera/grab';
 import { useCamera } from './camera/useCamera';
 import { Editor } from './components/Editor';
+import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
 import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
 import type { Filter } from './scan/enhance';
@@ -69,6 +70,7 @@ export default function App() {
   const [importing, setImporting] = useState<File[] | null>(null); // 여러 장 불러오기 방법 고르는 중
   const [viewing, setViewing] = useState<{ id: string; url: string; index: number; note?: string } | null>(null);
   const [pdf, setPdf] = useState<{ file: File; pages: number } | null>(null);
+  const [sendPc, setSendPc] = useState(false);
   const [auto, toggleAuto] = useToggle('os-auto', false);
   const [multi, toggleMulti] = useToggle('os-multi', false);
   const [book, toggleBook] = useToggle('os-book', false);
@@ -362,13 +364,18 @@ export default function App() {
         </div>
       )}
 
-      {pdf && (
+      {pdf && sendPc && (
+        <SendToPc pdf={pdf.file} stream={(videoRef.current?.srcObject as MediaStream | null) ?? null} onClose={() => setSendPc(false)} />
+      )}
+
+      {pdf && !sendPc && (
         <div className="sheet-back" role="dialog" aria-label="PDF 준비됨">
           <div className="sheet">
             <h2>PDF 준비됨</h2>
             <p>{pdf.pages}쪽 · {(pdf.file.size / 1e6).toFixed(1)}MB · {pdf.file.name}</p>
             {canShareFile(pdf.file) && <button className="sheet-btn primary" onClick={share}>공유<small>파일에 저장, 메신저, 메일 등</small></button>}
             <button className={canShareFile(pdf.file) ? 'sheet-btn' : 'sheet-btn primary'} onClick={() => downloadFile(pdf.file)}>기기에 저장</button>
+            <button className="sheet-btn" onClick={() => setSendPc(true)}>PC로 보내기<small>PC 브라우저의 받기 페이지로 바로 보냅니다 (Windows·Mac)</small></button>
             <button className="sheet-btn danger" onClick={startOver}>모두 지우고 새로 시작</button>
             <button className="sheet-btn plain" onClick={() => setPdf(null)}>닫기</button>
           </div>

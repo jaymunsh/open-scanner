@@ -30,6 +30,7 @@
 - **페이지 관리**: 썸네일 줄, 크게 보기, 삭제, 순서 바꾸기, "모서리·필터 다시"(촬영 원본 보관)
 - **사진 불러오기**: 앨범에서 한 장 또는 여러 장 (여러 장은 한 장씩 확인 / 자동 보정 중 선택)
 - **PDF 저장**: 사진 비율 그대로(긴 변 = A4 긴 변), iPhone 공유 시트(파일에 저장 등) 또는 기기에 저장
+- **PC로 보내기**: PC 브라우저에서 `/receive`를 열고 QR을 찍으면(또는 6자리 숫자) 폰에서 PC로 PDF(선택으로 페이지 JPEG까지)를 바로 보낸다. PC에 설치할 것 없음
 - **보관·오프라인**: 찍은 페이지는 IndexedDB에 남는다. 한 번 쓴 뒤로는 비행기 모드에서도 촬영·보정·PDF가 된다
 
 ## 실행
@@ -38,7 +39,7 @@
 npm install                          # OpenCV.js(약 10MB)를 public/wasm/에 복사한다
 npm run dev                          # 개발 서버 http://localhost:5173
 npm run build && npm run preview     # 빌드본 http://localhost:4173 (서비스 워커·오프라인은 빌드본에서만)
-npm test                             # 데스크톱 Chromium 가상 카메라로 전체 확인 (14개)
+npm test                             # 데스크톱 Chromium 가상 카메라로 전체 확인 (17개, PC로 보내기 3개는 인터넷 필요)
 ```
 
 `/lab.html`은 실험 페이지다: 카메라 실제 해상도, OpenCV 로드·처리 속도, 겹쳐 찍기 시간, 실시간 인식 미리보기.
@@ -78,6 +79,23 @@ ipconfig getifaddr en0            # Mac의 IP, 예: 192.168.0.12
 
 iPhone Safari에서 `http://192.168.0.12:5173`을 연다. **HTTP라서 카메라·홈 화면 설치·오프라인은 안 되고**, "사진" 버튼으로 앨범 사진을 불러와 인식·보정·PDF를 확인할 수 있다.
 
+## PC로 보내기 (Windows·Mac)
+
+PC에는 아무것도 설치하지 않는다. 브라우저(Chrome·Edge·Safari·Firefox)만 있으면 된다.
+
+1. PC 브라우저에서 **앱 주소 + `/receive`** 를 연다. 예: `https://xxxx.trycloudflare.com/receive`
+   QR 코드와 6자리 숫자가 뜬다.
+2. (Chrome·Edge, 선택) **저장 폴더 고르기**를 누르고 폴더를 고르면, 받은 파일이 그 폴더에 바로 저장된다.
+   고르지 않거나 Safari·Firefox면 브라우저의 **다운로드 폴더**로 받는다. 여러 파일을 받을 때 Chrome이 "여러 파일 다운로드 허용"을 물으면 허용한다.
+3. 폰 앱에서 **PDF 저장 → PC로 보내기**를 누르고 PC 화면의 QR을 비춘다. QR이 안 되면 6자리 숫자를 입력한다.
+4. **보내기**. "페이지 이미지(JPEG)도 보내기"를 켜면 각 쪽 사진도 함께 간다. 받은 파일은 PC 페이지 목록에 뜬다.
+
+- 폰 앱은 이번 사용 동안(앱을 닫기 전까지) 연결을 기억한다. 다른 PC로 바꾸려면 "다른 PC에 연결".
+- **폰과 PC를 같은 와이파이에** 두는 것이 안전하다. 파일은 폰 → PC로 직접(WebRTC P2P) 가고, 중계 서버(TURN)가 없어서 셀룰러↔집 와이파이처럼 서로 다른 네트워크에서는 연결이 안 될 수 있다.
+- 연결 중개(서로를 찾아 주는 일)에만 PeerJS 공개 서버(`0.peerjs.com`)와 공개 STUN(Google·Cloudflare)을 쓴다. 파일 내용은 거치지 않지만, 공개 서버가 멈추면 연결이 안 된다. 인터넷이 꼭 필요하다(오프라인에선 안 됨).
+- 코드는 받기 페이지를 열 때마다 새로 생기고, 페이지를 닫으면 연결이 끝난다. 받는 쪽은 PDF·JPEG만(내용 앞부분까지 확인), 파일 하나 300MB까지, 파일 이름은 경로·금지 문자·Windows 예약어를 지워 저장한다.
+- 저장 폴더는 받기 페이지를 다시 열면 다시 골라야 한다.
+
 ## 알려진 한계
 
 - **iOS 16.4 이상**이 필요하다(그 아래에서는 처리 Worker가 동작하지 않는다).
@@ -85,6 +103,7 @@ iPhone Safari에서 `http://192.168.0.12:5173`을 연다. **HTTP라서 카메라
 - 문서 인식은 종이와 배경의 대비에 의존한다. 흰 책상 위 흰 종이는 놓칠 수 있다. 그때는 모서리를 손으로 맞춘다.
 - 휜 페이지 펴기는 글줄에 의존한다. 그림·표 위주 페이지는 실패할 수 있고(표시 후 원근 보정만), 휘어 올라간 모서리에 배경이 조금 남는다. 자세한 내용은 [평가](docs/dewarp/README.md).
 - 겹쳐 찍기는 원본 해상도 4장을 써서 iPhone에서 느리거나 메모리가 부족할 수 있다.
+- PC로 보내기는 같은 와이파이가 아니면 안 될 수 있고(TURN 없음), PeerJS 공개 중개 서버에 기댄다. 6자리 코드는 받기 페이지가 열려 있는 동안 남이 맞히면 그 PC로 PDF·JPEG를 보낼 수 있다(받은 목록에 보임).
 - 시제품 범위 밖: 글자 인식(OCR), 손가락 지우기, 계정·클라우드, 여러 문서(폴더) 관리.
 
 ## 구조
@@ -103,16 +122,21 @@ iPhone Safari에서 `http://192.168.0.12:5173`을 연다. **HTTP라서 카메라
 | `src/scan/enhance.ts` | 선명·흑백 필터 |
 | `src/scan/useLiveQuad.ts` | 실시간 사각형 + 화면 변화량 |
 | `src/scan/useAutoCapture.ts` | 자동 촬영 판단 |
+| `src/components/SendToPc.tsx` | 폰: PC로 보내기 (QR 찍기·코드 입력, 연결 기억, 보내기·진행) |
+| `src/Receive.tsx` | PC 받기 페이지 `/receive` (QR·코드, 저장 폴더 고르기, 받은 목록) |
+| `src/transfer.ts` | 전송 공통: PeerJS 연결, 조각 나눠 보내기, 파일 종류·크기·이름 검사 |
 | `src/pdf.ts` | PDF 만들기 (pdf-lib, 필요할 때 불러옴) |
 | `src/utils/share.ts` | 공유 시트 / 기기에 저장 |
 | `src/store.ts` | IndexedDB 페이지 보관 |
 | `src/lab/lab.ts` | 실험 페이지 |
-| `tests/` | Playwright 테스트 14개, 샘플(`fixtures/`, 책 샘플은 `scripts/make-book-samples.py`로 생성) |
+| `tests/` | Playwright 테스트 17개, 샘플(`fixtures/`, 책 샘플은 `scripts/make-book-samples.py`로 생성) |
 
 ## 출처
 
 - [OpenCV.js](https://opencv.org) (`@techstark/opencv-js`, Apache 2.0)
 - [pdf-lib](https://pdf-lib.js.org) (MIT)
+- [PeerJS](https://peerjs.com) (MIT) — WebRTC 연결과 공개 중개 서버, [node-qrcode](https://github.com/soldair/node-qrcode) (MIT) — 받기 페이지 QR
+- 폰에서 QR 읽기는 OpenCV `QRCodeDetector` (새 라이브러리 없음)
 - 휜 페이지 펴기 알고리즘: [page-dewarp](https://github.com/mzucker/page_dewarp) (Matt Zucker, MIT)
 - 종이 비율 추정: Zhang & He, "Whiteboard scanning and image enhancement"
 - 카메라·PWA 처리: 오너의 izi-filter(open-camera)에서 가져옴

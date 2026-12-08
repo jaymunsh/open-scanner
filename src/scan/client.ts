@@ -32,6 +32,7 @@ export const scan = {
   live: (img: ImageData, book = false) => call('live', [img, book], [img.data.buffer]),
   capture: (frames: ImageBitmap[], book = false) => call('capture', [frames, book], frames),
   find: (blob: Blob, book = false) => call('find', [blob, book]),
+  qr: (img: ImageData) => call('qr', [img], [img.data.buffer]),
   measure: (blob: Blob) => call('measure', [blob]),
   process: (blob: Blob, quad: Quad, filter: Filter, dewarp = false) => call('process', [blob, quad, filter, dewarp]),
 };
