@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { DEV, expectPages, fixture, inspectPage, openPage } from './helpers';
+import { addPhoto, DEV, expectPages, fixture, inspectPage, newSpace, openPage, openSpace, saveDoc } from './helpers';
 
 test('첫 실행 안내: 3장, 건너뛰면 다시 뜨지 않는다', async ({ browser }) => {
   const ctx = await browser.newContext({ storageState: undefined });
@@ -66,36 +66,84 @@ test('검토 화면: 회전·필터를 바꾸고, PDF 이름을 정하면 보관
   await expect(lib.locator('.doc-card')).toContainText('회의 자료');
 });
 
-test('보관함: 검색, 길게 눌러 고르기, 빈 화면', async ({ page }) => {
+test('보관함: 공간 안에서 길게 눌러 고르기·삭제, 빈 화면에서 바로 찍으러 가기', async ({ page }) => {
   await page.goto(DEV);
-  page.on('dialog', (d) => d.accept(d.type() === 'prompt' ? '영수증' : undefined));
-  for (let i = 0; i < 2; i++) {
-    await page.locator('input[type=file]').setInputFiles(fixture);
-    await page.getByRole('button', { name: '확인' }).click({ timeout: 20_000 });
-    await page.getByRole('button', { name: 'PDF 저장' }).click();
-    await page.getByRole('button', { name: '모두 지우고 새로 시작' }).click();
-    await expect(page.getByRole('dialog', { name: 'PDF 준비됨' })).toHaveCount(0);
+  for (const name of ['영수증', '메모']) {
+    await addPhoto(page);
+    await saveDoc(page, name);
   }
-  await page.getByRole('button', { name: '보관함' }).click();
-  const lib = page.getByRole('dialog', { name: '보관함' });
+  const lib = await openSpace(page, '기본');
   const cards = lib.locator('.doc-card');
   await expect(cards).toHaveCount(2);
-  await lib.getByRole('button', { name: / 이름 바꾸기$/ }).first().click();
-  await lib.getByLabel('보관함 검색').fill('영수');
-  await expect(cards).toHaveCount(1);
-  await lib.getByLabel('보관함 검색').fill('');
 
-  // 길게 누르면 고르기 모드
+  // 길게 누르면 고르기 모드. 아래 도구(보내기·옮기기·삭제)는 고르는 동안에만 나온다
+  await expect(lib.getByRole('button', { name: /삭제$/ })).toHaveCount(0);
   const thumb = (await cards.nth(1).locator('.doc-thumb').boundingBox())!;
   await page.mouse.move(thumb.x + 40, thumb.y + 40);
   await page.mouse.down();
   await page.waitForTimeout(600);
   await page.mouse.up();
-  await expect(lib.getByRole('button', { name: /PC로 보내기 \(1개\)/ })).toBeEnabled();
-  await lib.getByRole('button', { name: /고른 1개 삭제/ }).click();
+  await expect(lib.getByRole('button', { name: '고른 1개 PC로 보내기' })).toBeEnabled();
+  await expect(lib.getByRole('button', { name: '고른 1개 옮기기' })).toBeDisabled(); // 공간이 하나뿐이라 옮길 곳이 없다
+  await lib.getByRole('button', { name: '고른 1개 삭제' }).click();
+  const confirm = page.getByRole('dialog', { name: '문서 지우기' });
+  await expect(confirm).toContainText('‘영수증’을(를) 지울까요?');
+  await confirm.getByRole('button', { name: '취소' }).click(); // 취소하면 그대로
+  await expect(cards).toHaveCount(2);
+  await lib.getByRole('button', { name: '고른 1개 삭제' }).click();
+  await confirm.getByRole('button', { name: '지우기' }).click();
   await expect(cards).toHaveCount(1);
-  await lib.getByRole('button', { name: /삭제$/ }).click();
+  await expect(lib.getByRole('status')).toContainText('‘영수증’을(를) 지웠어요');
+
+  await lib.getByRole('button', { name: '메모 더 보기' }).click();
+  await page.getByRole('dialog', { name: '문서' }).getByRole('button', { name: '삭제', exact: true }).click();
+  await confirm.getByRole('button', { name: '지우기' }).click();
+  await expect(lib.locator('.doc-empty')).toContainText('이 공간은 아직 비어 있어요');
+  await lib.getByRole('button', { name: '이 공간에 찍기' }).click();
+  await expect(lib).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '촬영' })).toBeEnabled();
+
+  // 문서가 하나도 없으면 보관함 첫 화면이 찍는 법을 알려 준다
+  await page.getByRole('button', { name: '보관함' }).click();
   await expect(lib.locator('.doc-empty')).toContainText('아직 스캔이 없어요');
+});
+
+test('검토 화면: 쪽을 지우면 바로 되돌릴 수 있고, 지금 필터가 표시된다', async ({ page }) => {
+  await page.goto(DEV);
+  await addPhoto(page);
+  await addPhoto(page);
+  await openPage(page, 0);
+  await page.getByRole('button', { name: '삭제' }).click();
+  await expectPages(page, 1);
+  await page.getByRole('button', { name: '되돌리기' }).click();
+  await expectPages(page, 2);
+  await expect(page.locator('.page-view .header-title')).toHaveText('1 / 2'); // 지운 자리로 돌아온다
+  await page.reload();
+  await expectPages(page, 2);
+  await openPage(page, 0);
+  await page.getByRole('button', { name: '필터' }).click();
+  await expect(page.getByRole('radio', { name: '선명' })).toHaveAttribute('aria-checked', 'true');
+});
+
+// 작은 iPhone(375×667)이나 Safari 주소창이 있는 화면처럼 세로가 짧을 때
+test('짧은 화면: 카메라 영상과 인식 사각형이 같은 자리에 있고, 검토 화면의 사진이 아래 도구를 덮지 않는다', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(DEV);
+  await expect(page.getByRole('button', { name: '촬영' })).toBeEnabled();
+  const box = async (sel: string) => (await page.locator(sel).boundingBox())!;
+  const [viewer, video] = [await box('.viewer'), await box('.viewer video')];
+  expect(video.height).toBeLessThanOrEqual(viewer.height + 0.5);
+  expect(video.y).toBeGreaterThanOrEqual(viewer.y - 0.5);
+
+  await addPhoto(page);
+  await openPage(page, 0);
+  const [img, strip] = [await box('.page-view .page-img'), await box('.review-strip')];
+  expect(img.y + img.height).toBeLessThanOrEqual(strip.y + 0.5);
+  await page.getByRole('button', { name: '필터' }).click();
+  const panel = await box('.tool-panel');
+  expect(img.y + img.height).toBeLessThanOrEqual(panel.y + 0.5);
+  // 화면 밖으로 밀려 가로로 스크롤되는 것이 없다
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test('흔들린 사진: 모서리 맞추기 화면 위 배너로 알리고, 다시 찍기로 닫는다', async ({ page }) => {
@@ -124,7 +172,7 @@ test('흔들린 사진: 모서리 맞추기 화면 위 배너로 알리고, 다�
 // 화면 기록: SCREENS=1 npx playwright test tests/ui.spec.ts -g 스크린샷
 test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   test.skip(!process.env.SCREENS, 'SCREENS=1일 때만');
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const dir = 'docs/ui-screens';
   mkdirSync(dir, { recursive: true });
   const ctx = await browser.newContext({
@@ -144,14 +192,16 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
     };
   });
   const page = await ctx.newPage();
-  const shot = (name: string) => page.screenshot({ path: `${dir}/${name}.png` });
+  const shot = async (name: string) => { await page.waitForTimeout(450); await page.screenshot({ path: `${dir}/${name}.png` }); };
+  const B = (name: string | RegExp, exact = false) => page.getByRole('button', { name, exact });
   await page.goto(DEV);
   await expect(page.getByRole('dialog', { name: '처음 쓰는 방법' })).toBeVisible();
   await shot('01-onboarding');
-  await page.getByRole('button', { name: '건너뛰기' }).click();
+  await B('건너뛰기').click();
   await expect(page.locator('.live-quad polygon')).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: '자동' }).click();
+  await B('자동', true).click();
   await shot('02-camera');
+  await B('자동', true).click(); // 다시 끈다 (켜 두면 아래 화면을 찍는 사이 저절로 찍힌다)
   // 인식 상태와 안내 알약이 겹치지 않는다 (좁은 iPhone 375pt에서도)
   for (const width of [390, 375]) {
     await page.setViewportSize({ width, height: 812 });
@@ -163,35 +213,89 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await shot('02b-camera-375');
   await page.reload(); // 흉내 낸 글자를 지운다
   await expect(page.locator('.live-quad polygon')).toBeVisible({ timeout: 30_000 });
+  // 작은 iPhone(375×667): 영상이 영역 안에 들어오고 사각형이 종이에 붙는다
+  await page.setViewportSize({ width: 375, height: 667 });
+  await shot('02c-camera-375x667');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: '자동' }).click();
-  await page.getByRole('button', { name: '촬영' }).click();
+
+  // 작업 공간 고르기 → 새 공간
+  await page.locator('.space-chip').click();
+  await shot('11-space-picker');
+  await B(/새 작업 공간/).click();
+  await page.getByLabel('공간 이름').fill('영수증');
+  await page.getByRole('radio', { name: '색 3' }).click();
+  await page.locator('.defaults summary').click();
+  await shot('12-space-new');
+  await B('만들기').click();
+  await page.waitForTimeout(2600); // 알림이 사라진 뒤
+
+  await B('촬영').click();
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
-  await page.waitForTimeout(500);
   await shot('03-corners');
-  await page.getByRole('button', { name: '확인' }).click();
+  await B('확인').click();
   await addPhoto(page);
   await addPhoto(page);
   await expectPages(page, 3, 20_000);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(2600); // 알림이 사라진 뒤
   await shot('04-camera-with-pages');
   await openPage(page, 1);
-  await page.waitForTimeout(400);
   await shot('05-review');
-  await page.getByRole('button', { name: '필터' }).click();
+  await B('필터').click();
   await shot('06-review-filter');
-  await page.getByRole('button', { name: '필터' }).click();
+  await B('필터').click();
+  await B('삭제').click();
+  await shot('05b-review-undo');
+  await B('되돌리기').click();
   await page.locator('.page-view').getByRole('button', { name: 'PDF 저장' }).click();
-  await expect(page.getByRole('dialog', { name: 'PDF 준비됨' })).toBeVisible({ timeout: 20_000 });
-  await page.waitForTimeout(400);
+  const saved = page.getByRole('dialog', { name: 'PDF 준비됨' });
+  await expect(saved).toBeVisible({ timeout: 20_000 });
+  await saved.getByLabel('PDF 이름').fill('12월 점심 영수증');
+  await saved.getByLabel('PDF 이름').blur();
   await shot('07-export');
-  await page.getByRole('button', { name: '닫기' }).click();
-  await page.getByRole('button', { name: '보관함' }).click();
-  await page.waitForTimeout(400);
+  await saved.getByRole('button', { name: '닫기' }).click();
+
+  // 다른 공간에도 문서를 몇 개
+  await page.locator('.space-chip').click();
+  await B(/^기본/).click();
+  for (const name of ['임대차 계약서', '회의 메모']) { await addPhoto(page); await saveDoc(page, name); }
+  await (await newSpace(page, '공부 자료')).getByRole('button', { name: '만들기' }).click();
+  await addPhoto(page);
+  await saveDoc(page, '3장 요약');
+
+  await B('보관함').click();
   await shot('08-library');
-  await page.getByRole('button', { name: '선택' }).click();
+  await page.getByLabel('보관함 검색').fill('계약');
+  await shot('08b-library-search');
+  await page.getByLabel('보관함 검색').fill('');
+  await B(/^기본 공간 열기/).click();
+  await shot('13-library-space');
+  await B('공간 설정').click();
+  await shot('14-space-settings');
+  await page.getByRole('dialog', { name: '작업 공간 설정' }).getByRole('button', { name: '취소' }).click();
+  await B('임대차 계약서 더 보기').click();
+  await shot('15-doc-sheet');
+  await B('다른 공간으로 옮기기').click();
+  await shot('16-move');
+  await page.getByRole('dialog', { name: '어디로 옮길까요?' }).getByRole('button', { name: '닫기' }).click();
+  await B('선택').click();
   await page.locator('.doc-check').first().check();
   await shot('09-library-select');
+  await B('완료').click();
+  await page.locator('.library .back').click();
+  await B(/^영수증 공간 열기/).click();
+  await B('공간 설정').click();
+  await B('이 공간 지우기').click();
+  await shot('19-space-delete');
+  await page.getByRole('dialog', { name: '작업 공간 지우기' }).getByRole('button', { name: '취소' }).click();
+  await page.getByRole('dialog', { name: '작업 공간 설정' }).getByRole('button', { name: '취소' }).click();
+
+  // 저장한 문서를 다시 열어 고치기 → 쪽 추가
+  await B('12월 점심 영수증 열기').click();
+  await expect(page.locator('.page-view')).toBeVisible();
+  await shot('17-doc-reopen');
+  await B('쪽 추가').click();
+  await page.waitForTimeout(2600);
+  await shot('18-doc-add-pages');
   await ctx.close();
 
   const empty = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -199,11 +303,7 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   const p2 = await empty.newPage();
   await p2.goto(DEV);
   await p2.getByRole('button', { name: '보관함' }).click();
+  await p2.waitForTimeout(400);
   await p2.screenshot({ path: `${dir}/10-library-empty.png` });
   await empty.close();
 });
-
-async function addPhoto(page: Page) {
-  await page.locator('input[type=file]').setInputFiles(fixture);
-  await page.getByRole('button', { name: '확인' }).click({ timeout: 20_000 });
-}

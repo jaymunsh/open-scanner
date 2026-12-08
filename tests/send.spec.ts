@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { DEV, expectPages, fixture } from './helpers';
+import { DEV, expectPages, fixture, openSpace } from './helpers';
 
 // PC로 보내기: 한 브라우저 안의 두 창(PC 받기 페이지, 폰 앱)을 실제 WebRTC로 잇는다.
 // 연결 중개에 PeerJS 공개 브로커를 쓰므로 인터넷이 필요하다.
@@ -141,27 +141,36 @@ async function makeDoc(phone: Page) {
   await phone.locator('input[type=file]').setInputFiles(fixture);
   await phone.getByRole('button', { name: '확인' }).click({ timeout: 30_000 });
   await phone.getByRole('button', { name: /PDF 저장/ }).click();
-  await expect(phone.getByText('보관함에 저장했습니다')).toBeVisible({ timeout: 30_000 });
-  await phone.getByRole('button', { name: '모두 지우고 새로 시작' }).click();
+  await expect(phone.getByText('공간에 저장했어요')).toBeVisible({ timeout: 30_000 });
+  await phone.getByRole('dialog', { name: 'PDF 준비됨' }).getByRole('button', { name: '닫기' }).click();
+}
+
+/** 보관함의 문서 시트(더 보기)를 열어 이름을 바꾼다 */
+async function renameDoc(phone: Page, index: number, name: string) {
+  const lib = phone.getByRole('dialog', { name: '보관함' });
+  await lib.getByRole('button', { name: / 더 보기$/ }).nth(index).click();
+  const sheet = phone.getByRole('dialog', { name: '문서' });
+  await sheet.getByLabel('PDF 이름').fill(name);
+  await sheet.getByRole('button', { name: '닫기' }).click();
 }
 
 test('PDF를 만들면 보관함에 남고, 새로고침 뒤에도 이름 바꾸기·삭제가 된다', async ({ page: phone }) => {
   await phone.goto(DEV);
-  phone.on('dialog', (d) => d.accept(d.type() === 'prompt' ? '계약서' : undefined));
   await makeDoc(phone);
   await makeDoc(phone);
   await phone.reload();
-  await phone.getByRole('button', { name: '보관함' }).click();
-  const lib = phone.getByRole('dialog', { name: '보관함' });
+  const lib = await openSpace(phone, '기본');
   const items = lib.getByLabel('내 스캔').locator('li');
   await expect(items).toHaveCount(2);
   await expect(items.first()).toContainText('1쪽');
-  await lib.getByRole('button', { name: / 이름 바꾸기$/ }).first().click();
+  await renameDoc(phone, 0, '계약서');
   await expect(items.first()).toContainText('계약서');
   await phone.reload();
-  await phone.getByRole('button', { name: '보관함' }).click();
+  await openSpace(phone, '기본');
   await expect(items.first()).toContainText('계약서');
-  await lib.getByRole('button', { name: '계약서 삭제' }).click();
+  await lib.getByRole('button', { name: '계약서 더 보기' }).click();
+  await phone.getByRole('dialog', { name: '문서' }).getByRole('button', { name: '삭제', exact: true }).click();
+  await phone.getByRole('dialog', { name: '문서 지우기' }).getByRole('button', { name: '지우기' }).click();
   await expect(items).toHaveCount(1);
   await expect(items).not.toContainText('계약서');
 });
@@ -171,16 +180,14 @@ test('보관함에서 여러 개 골라 PC로 보내고, 연결된 채로 파일
   const names: string[] = [];
   pc.on('download', (d) => names.push(d.suggestedFilename()));
   await phone.goto(DEV);
-  phone.on('dialog', (d) => d.accept(d.type() === 'prompt' ? '영수증 모음' : undefined));
   await makeDoc(phone);
   await makeDoc(phone);
-  await phone.getByRole('button', { name: '보관함' }).click();
-  const lib = phone.getByRole('dialog', { name: '보관함' });
-  await lib.getByRole('button', { name: / 이름 바꾸기$/ }).first().click();
-  await expect(lib.getByRole('button', { name: /PC로 보내기/ })).toBeDisabled();
+  const lib = await openSpace(phone, '기본');
+  await renameDoc(phone, 0, '영수증 모음');
   await lib.getByRole('button', { name: '선택' }).click();
+  await expect(lib.getByRole('button', { name: /PC로 보내기/ })).toBeDisabled(); // 고르기 전
   for (const box of await lib.getByRole('checkbox').all()) await box.check();
-  await lib.getByRole('button', { name: /PC로 보내기 \(2개\)/ }).click();
+  await lib.getByRole('button', { name: '고른 2개 PC로 보내기' }).click();
 
   const send = phone.getByRole('dialog', { name: 'PC로 보내기' });
   await send.getByLabel('연결 코드').fill(code);

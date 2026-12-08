@@ -94,7 +94,7 @@ test('빌드본 전체 흐름 (오프라인): 문서 + 펼친 책 → 3쪽 PDF',
 
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator('.logo')).toHaveText('Open Scanner');
+  await expect(page.locator('.space-chip')).toHaveText('기본');
   // AI 모델과 ONNX Runtime wasm도 서비스 워커 캐시에서 (못 받으면 'AI 대신 OpenCV'로 나온다)
   await expect(page.locator('.detect-status')).toHaveText('인식 중(AI)', { timeout: 30_000 });
   // 1쪽: 비스듬히 찍은 A4 문서
@@ -156,8 +156,8 @@ test('PDF: 페이지 순서를 바꾸고, 사진 비율 그대로 PDF로 저장�
   expect(Math.abs(sizes[0].width - 595)).toBeLessThan(15); // A4 짧은 변
   expect(sizes[1].width).toBeGreaterThan(sizes[1].height); // 가로 사진은 가로 페이지
 
-  page.once('dialog', (d) => d.accept());
-  await page.getByRole('button', { name: '모두 지우고 새로 시작' }).click();
+  // 저장하면 찍던 쪽은 문서로 넘어간다: 시트를 닫으면 새 문서를 찍을 준비가 돼 있다
+  await page.getByRole('dialog', { name: 'PDF 준비됨' }).getByRole('button', { name: '닫기' }).click();
   await expectPages(page, 0);
 });
 

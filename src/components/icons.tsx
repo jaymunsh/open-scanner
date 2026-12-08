@@ -19,6 +19,13 @@ const P = {
   doc: <><path d="M6 2.5h8l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4a1.5 1.5 0 0 1 1-1.5z" /><path d="M14 2.5V7.5h5M8.5 12.5h7M8.5 16h5" /></>,
   book: <><path d="M12 6.5C10 5 7 4.5 3 4.5v13c4 0 7 .5 9 2 2-1.5 5-2 9-2v-13c-4 0-7 .5-9 2z" /><path d="M12 6.5v13" /></>,
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  down: <path d="m6 9.5 6 6 6-6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  more: <><circle cx="5.5" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="18.5" cy="12" r="1.3" fill="currentColor" stroke="none" /></>,
+  folder: <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2.5h8.6A1.5 1.5 0 0 1 21 10v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z" />,
+  move: <><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2.5h8.6A1.5 1.5 0 0 1 21 10v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z" /><path d="M9 14h6m-2.5-2.5L15 14l-2.5 2.5" /></>,
+  camera: <><path d="M4.5 7.5h3L9 5h6l1.5 2.5h3A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V9a1.5 1.5 0 0 1 1.5-1.5z" /><circle cx="12" cy="13.2" r="3.4" /></>,
+  sliders: <><path d="M4 7.5h9M18.5 7.5H20M4 16.5h1.5M11 16.5h9" /><circle cx="15.8" cy="7.5" r="2.4" /><circle cx="8.2" cy="16.5" r="2.4" /></>,
 };
 
 export type IconName = keyof typeof P;

@@ -85,5 +85,7 @@ export function useCamera() {
     } catch { setTorchState(null); }
   }, []);
 
-  return { videoRef, ready, error, size, onLoaded, torch, setTorch };
+  const retry = useCallback(() => setNonce((n) => n + 1), []);
+
+  return { videoRef, ready, error, size, onLoaded, torch, setTorch, retry };
 }

@@ -26,8 +26,9 @@ export function downloadFile(file: File) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export function timestampName(ext: string) {
+/** scan-20261209-140501.pdf. prefix는 작업 공간의 파일 이름 앞말 */
+export function timestampName(ext: string, prefix = 'scan') {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
-  return `scan-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+  return `${prefix}-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
 }

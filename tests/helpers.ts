@@ -40,3 +40,36 @@ export async function openPage(page: Page, i: number) {
   await page.locator('.page-view .thumb').nth(i).click();
   await expect(page.locator('.page-view .header-title')).toHaveText(new RegExp(`^${i + 1} /`));
 }
+
+/** 앨범 사진 한 장을 쪽으로 추가한다 (모서리 확인까지) */
+export async function addPhoto(page: Page, file = fixture) {
+  await page.locator('.dock input[type=file]').setInputFiles(file);
+  await page.getByRole('button', { name: '확인' }).click({ timeout: 20_000 });
+  await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toHaveCount(0, { timeout: 30_000 });
+}
+
+/** PDF 저장 → (이름을 주면 바꾸고) 시트를 닫는다. 닫으면 찍던 쪽은 문서로 넘어가 더미가 빈다. */
+export async function saveDoc(page: Page, name?: string) {
+  await page.locator('.dock').getByRole('button', { name: 'PDF 저장' }).click();
+  const sheet = page.getByRole('dialog', { name: 'PDF 준비됨' });
+  await expect(sheet).toContainText('공간에 저장했어요', { timeout: 30_000 });
+  if (name) await sheet.getByLabel('PDF 이름').fill(name);
+  await sheet.getByRole('button', { name: '닫기' }).click();
+  await expectPages(page, 0);
+}
+
+/** 보관함을 열고(닫혀 있으면) 그 작업 공간으로 들어간다 */
+export async function openSpace(page: Page, name: string) {
+  const lib = page.getByRole('dialog', { name: '보관함' });
+  if (!(await lib.count())) await page.locator('.dock').getByRole('button', { name: '보관함' }).click();
+  await lib.getByRole('button', { name: new RegExp(`^${name} 공간 열기`) }).click();
+  return lib;
+}
+
+/** 촬영 화면에서 새 작업 공간을 만들어 고른다 */
+export async function newSpace(page: Page, name: string) {
+  await page.locator('.space-chip').click();
+  await page.getByRole('button', { name: /새 작업 공간/ }).click();
+  await page.getByLabel('공간 이름').fill(name);
+  return page.getByRole('dialog', { name: '새 작업 공간' });
+}

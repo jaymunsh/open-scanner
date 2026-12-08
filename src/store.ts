@@ -1,4 +1,4 @@
-// 찍은 페이지를 IndexedDB에 보관한다. 앱을 껐다 켜도 남는다.
+// 찍은 쪽·만든 문서·작업 공간을 IndexedDB에 보관한다. 앱을 껐다 켜도 남는다.
 import type { Quad } from './scan/detect';
 import type { Filter } from './scan/enhance';
 
@@ -18,47 +18,159 @@ export type Page = {
   rotate?: number; // 검토 화면에서 돌린 횟수 (시계 방향 90° 단위). 다시 보정해도 유지
 };
 
-/** 보관함: 만든 PDF. 페이지를 지우고 새로 찍어도 남는다. */
-export type Doc = { id: string; name: string; createdAt: number; pages: number; size: number; blob: Blob; thumb?: Blob /* 첫 쪽 */ };
+/**
+ * 작업 공간: "영수증", "계약서"처럼 문서를 모아 두는 묶음.
+ * 찍을 때 기본값도 여기 둔다. 필터는 이름(Filter id)만 저장하고, 처리는 src/scan이 한다.
+ */
+export type Space = {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: number;
+  filter?: string; // 새로 찍는 쪽의 기본 필터 이름. 없으면 앱 기본값
+  book?: boolean; // 이 공간을 고르면 바꿀 촬영 모드(책이면 true). 없으면 그대로
+  prefix?: string; // 새 문서 이름 앞말. 없으면 공간 이름(기본 공간은 scan)
+};
+
+/** 보관함의 문서: 만든 PDF와 그 쪽들. */
+export type Doc = {
+  id: string;
+  spaceId: string;
+  name: string;
+  createdAt: number;
+  updatedAt?: number; // 다시 열어 고친 때
+  pages: number;
+  size: number;
+  blob: Blob; // 내보낼 PDF. 쪽을 고치면 다시 만든다
+  thumb?: Blob; // 첫 쪽
+  pageIds?: string[]; // 이 문서의 쪽들(pages 저장소의 id). 예전 버전에서 만든 PDF에는 없어서 쪽 편집이 안 된다
+};
+
+export const DEFAULT_SPACE = 'default';
+/** 공간 색: 잉크색 바탕에서 라임과 같이 놓여도 구분되는 밝기로 맞췄다 */
+export const SPACE_COLORS = ['#c6f36b', '#6ee0c0', '#7cc4ff', '#b8a5ff', '#ff8fb8', '#ff9d7e', '#f5c451'];
+export const defaultSpace = (): Space => ({ id: DEFAULT_SPACE, name: '기본', color: SPACE_COLORS[0], createdAt: 0 });
+
+/** 목록에 보이는 날짜: 마지막으로 고친 때 */
+export const docTime = (d: Doc) => d.updatedAt ?? d.createdAt;
 
 const STORE = 'pages';
 const DOCS = 'docs';
+const SPACES = 'spaces';
 let dbp: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
   dbp ??= new Promise((res, rej) => {
-    const r = indexedDB.open('open-scanner', 2);
-    r.onupgradeneeded = () => {
-      for (const name of [STORE, DOCS]) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, { keyPath: 'id' });
+    const r = indexedDB.open('open-scanner', 3);
+    r.onupgradeneeded = (e) => {
+      const d = r.result, t = r.transaction!;
+      for (const name of [STORE, DOCS, SPACES]) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: 'id' });
+      if (e.oldVersion < 3) {
+        // v3: 작업 공간. 그전에 만든 PDF는 모두 '기본' 공간으로 옮긴다.
+        // 찍던 쪽(pages)은 손대지 않는다: 어느 문서에도 들어 있지 않은 쪽이 곧 '찍는 중인 새 문서'다.
+        t.objectStore(SPACES).put(defaultSpace());
+        t.objectStore(DOCS).openCursor().onsuccess = (ev) => {
+          const c = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+          if (!c) return;
+          if (!c.value.spaceId) c.update({ ...c.value, spaceId: DEFAULT_SPACE });
+          c.continue();
+        };
+      }
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      // 다른 탭이 새 버전을 열려고 하면 비켜 준다 (안 그러면 그쪽 업그레이드가 막힌다)
+      r.result.onversionchange = () => { r.result.close(); dbp = null; };
+      res(r.result);
+    };
     r.onerror = () => { dbp = null; rej(r.error); };
   });
   return dbp;
 }
 
+const done = (t: IDBTransaction) => new Promise<void>((res, rej) => {
+  t.oncomplete = () => res();
+  t.onerror = t.onabort = () => rej(t.error);
+});
+
 async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>, store = STORE): Promise<T> {
   const tx = (await db()).transaction(store, mode);
   const req = fn(tx.objectStore(store));
-  return new Promise((res, rej) => {
-    tx.oncomplete = () => res(req.result);
-    tx.onerror = tx.onabort = () => rej(tx.error);
-  });
+  await done(tx);
+  return req.result;
 }
 
-export async function listPages(): Promise<Page[]> {
-  const all = await run('readonly', (s) => s.getAll() as IDBRequest<Page[]>);
-  return all.sort((a, b) => a.createdAt - b.createdAt);
+/**
+ * 문서의 쪽들. 문서를 안 주면 '찍는 중인 새 문서'의 쪽 = 어느 문서에도 들어 있지 않은 쪽.
+ * ponytail: 찍는 중인 쪽을 찾으려고 문서 목록을 다 읽는다. 문서가 수백 개를 넘어 느려지면 pages에 docId 색인을 둔다.
+ */
+export async function listPages(doc?: Doc | null): Promise<Page[]> {
+  const t = (await db()).transaction([STORE, DOCS], 'readonly');
+  const s = t.objectStore(STORE);
+  const pages: Page[] = [];
+  const load = (ids: IDBValidKey[]) => ids.forEach((id) => {
+    const r = s.get(id) as IDBRequest<Page | undefined>;
+    r.onsuccess = () => { if (r.result) pages.push(r.result); };
+  });
+  if (doc) load(doc.pageIds ?? []);
+  else {
+    const docs = t.objectStore(DOCS).getAll() as IDBRequest<Doc[]>, keys = s.getAllKeys();
+    keys.onsuccess = () => {
+      const used = new Set<IDBValidKey>(docs.result.flatMap((d) => d.pageIds ?? []));
+      load(keys.result.filter((k) => !used.has(k)));
+    };
+  }
+  await done(t);
+  return pages.sort((a, b) => a.createdAt - b.createdAt);
 }
+/** id로 쪽들을 읽는다 (순서는 createdAt) */
+export const getPages = (ids: string[]) => listPages({ pageIds: ids } as Doc);
 export const addPage = (p: Page) => run('readwrite', (s) => s.put(p));
 export const getPage = (id: string) => run('readonly', (s) => s.get(id) as IDBRequest<Page | undefined>);
 export const deletePage = (id: string) => run('readwrite', (s) => s.delete(id));
-export const clearPages = () => run('readwrite', (s) => s.clear());
 
 /** 최신이 위 */
 export async function listDocs(): Promise<Doc[]> {
   const all = await run('readonly', (s) => s.getAll() as IDBRequest<Doc[]>, DOCS);
-  return all.sort((a, b) => b.createdAt - a.createdAt);
+  return all.map((d) => (d.spaceId ? d : { ...d, spaceId: DEFAULT_SPACE })).sort((a, b) => docTime(b) - docTime(a));
 }
 export const putDoc = (d: Doc) => run('readwrite', (s) => s.put(d), DOCS);
-export const deleteDoc = (id: string) => run('readwrite', (s) => s.delete(id), DOCS);
+
+/** 문서와 그 쪽들을 한 번에 지운다 */
+export async function deleteDocs(docs: Doc[]) {
+  const t = (await db()).transaction([STORE, DOCS], 'readwrite');
+  for (const d of docs) {
+    t.objectStore(DOCS).delete(d.id);
+    for (const id of d.pageIds ?? []) t.objectStore(STORE).delete(id);
+  }
+  await done(t);
+}
+
+/** 문서를 다른 공간으로 옮긴다 */
+export async function moveDocs(docs: Doc[], spaceId: string) {
+  const t = (await db()).transaction(DOCS, 'readwrite');
+  for (const d of docs) t.objectStore(DOCS).put({ ...d, spaceId });
+  await done(t);
+}
+
+/** 만든 순서. '기본' 공간은 늘 있다 */
+export async function listSpaces(): Promise<Space[]> {
+  const all = await run('readonly', (s) => s.getAll() as IDBRequest<Space[]>, SPACES);
+  if (!all.some((s) => s.id === DEFAULT_SPACE)) all.push(defaultSpace());
+  return all.sort((a, b) => a.createdAt - b.createdAt);
+}
+export const putSpace = (s: Space) => run('readwrite', (st) => st.put(s), SPACES);
+
+/** 공간을 지운다. 안의 문서(docs)는 '기본' 공간으로 옮기거나(keep) 쪽까지 같이 지운다. 한 번에 되거나 아예 안 된다. */
+export async function deleteSpace(id: string, docs: Doc[], keep: boolean) {
+  if (id === DEFAULT_SPACE) return;
+  const t = (await db()).transaction([STORE, DOCS, SPACES], 'readwrite');
+  for (const d of docs) {
+    if (keep) t.objectStore(DOCS).put({ ...d, spaceId: DEFAULT_SPACE });
+    else {
+      t.objectStore(DOCS).delete(d.id);
+      for (const p of d.pageIds ?? []) t.objectStore(STORE).delete(p);
+    }
+  }
+  t.objectStore(SPACES).delete(id);
+  await done(t);
+}
