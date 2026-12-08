@@ -146,7 +146,7 @@ export function SendToPc({ files: chosen, stream, onClose }: Props) {
     try {
       const files = chosen;
       const big = files.find((f) => f.size > MAX_BYTES);
-      if (big) throw new Error(`${big.name}이(가) 너무 큽니다 (${MAX_BYTES / 1024 / 1024}MB까지). 형식을 사진(JPEG)으로 바꾸거나 화질을 낮춰 보내 주세요.`);
+      if (big) throw new Error(`${big.name}이(가) 너무 큽니다 (${MAX_BYTES / 1024 / 1024}MB까지). ${big.type === 'application/zip' ? '원본 사진을 빼고 다시 만들거나 기기에 저장으로 옮겨 주세요.' : '형식을 사진(JPEG)으로 바꾸거나 화질을 낮춰 보내 주세요.'}`);
       for (const [i, f] of files.entries()) {
         setProgress({ index: i, total: files.length, name: f.name, sent: 0, size: f.size });
         await sendFile(conn, f, (sent) => setProgress({ index: i, total: files.length, name: f.name, sent, size: f.size }));

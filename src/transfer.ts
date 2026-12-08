@@ -17,6 +17,7 @@ export const PEER_OPTIONS: PeerOptions = {
 export const ALLOWED: Record<string, { ext: string; magic: number[] }> = {
   'application/pdf': { ext: '.pdf', magic: [0x25, 0x50, 0x44, 0x46, 0x2d] }, // %PDF-
   'image/jpeg': { ext: '.jpg', magic: [0xff, 0xd8, 0xff] },
+  'application/zip': { ext: '.zip', magic: [0x50, 0x4b, 0x03, 0x04] }, // PK: 보관함 백업·사진 묶음
 };
 
 /** 폰 → PC 메시지. 파일은 file → (ArrayBuffer 조각들) → end 순서. PC는 saved나 error로 답한다. */

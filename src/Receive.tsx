@@ -1,4 +1,4 @@
-// PC 받기 페이지(/receive): QR과 6자리 코드를 띄우고, 폰이 WebRTC로 보낸 PDF·JPEG를 받아 저장한다.
+// PC 받기 페이지(/receive): QR과 6자리 코드를 띄우고, 폰이 WebRTC로 보낸 PDF·JPEG·ZIP(사진 묶음·보관함 백업)을 받아 저장한다.
 // 코드는 이 페이지를 열 때마다 새로 생기고, 페이지를 닫으면 연결도 끝난다.
 import { useEffect, useRef, useState } from 'react';
 import type { DataConnection, Peer } from 'peerjs';
@@ -97,7 +97,7 @@ function Receiver() {
           try { m = JSON.parse(d); } catch { return; }
           if (m.t === 'file') {
             cur = { hdr: m, parts: [], got: 0, head: new Uint8Array(0) };
-            if (!ALLOWED[m.type]) return reject('PDF나 JPEG만 받습니다');
+            if (!ALLOWED[m.type]) return reject('PDF·JPEG·ZIP만 받습니다');
             if (!(m.size > 0) || m.size > MAX_BYTES) return reject(`파일 크기가 허용 범위를 벗어났습니다 (${fmt(MAX_BYTES)}까지)`);
             setProgress({ name: m.name, got: 0, size: m.size });
           } else if (m.t === 'end' && cur?.hdr.id === m.id) {
@@ -105,7 +105,7 @@ function Receiver() {
             cur = null;
             if (c.rejected) return;
             if (c.got !== c.hdr.size) { cur = c; return reject('파일이 중간에 잘렸습니다'); }
-            if (!hasMagic(c.head, c.hdr.type)) { cur = c; return reject('파일 내용이 PDF나 JPEG가 아닙니다'); }
+            if (!hasMagic(c.head, c.hdr.type)) { cur = c; return reject('파일 내용이 PDF·JPEG·ZIP이 아닙니다'); }
             setProgress(null);
             try {
               reply({ t: 'saved', id: c.hdr.id, name: await save(c.hdr, new Blob(c.parts, { type: c.hdr.type })) });

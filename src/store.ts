@@ -245,3 +245,21 @@ export async function device(): Promise<Device> {
   const persisted = (await st?.persisted?.().catch(() => null)) ?? null;
   return { free: e?.quota != null && e.usage != null ? Math.max(0, e.quota - e.usage) : null, persisted };
 }
+
+/** 문서와 그 쪽들을 한 번에 넣는다 (백업에서 가져오기). 한 문서씩: 큰 보관함도 한꺼번에 메모리에 올리지 않는다 */
+export async function putDocWithPages(d: Doc, pages: Page[]) {
+  const t = (await db()).transaction([STORE, DOCS], 'readwrite');
+  for (const p of pages) t.objectStore(STORE).put(p);
+  t.objectStore(DOCS).put(d);
+  await done(t);
+}
+
+/** 보관함을 비운다: 문서·그 쪽들·작업 공간(기본 공간은 다시 생긴다). 아직 저장하지 않은 '찍는 중' 쪽은 남긴다 */
+export async function clearLibrary() {
+  const docs = await listDocs();
+  const t = (await db()).transaction([STORE, DOCS, SPACES], 'readwrite');
+  for (const d of docs) for (const id of d.pageIds ?? []) t.objectStore(STORE).delete(id);
+  t.objectStore(DOCS).clear();
+  t.objectStore(SPACES).clear();
+  await done(t);
+}

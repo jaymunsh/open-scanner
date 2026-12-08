@@ -3,18 +3,20 @@ import { useEffect, useState } from 'react';
 import { loadExportOpts, QUALITIES, saveExportOpts, type ExportOpts } from '../export';
 import { FILTERS, type Filter } from '../scan/enhance';
 import { device, listDocs, stripOriginals, usage, type Device, type Usage } from '../store';
+import { BackupSheet, RestoreSheet } from './Backup';
 import { fmtSize } from './DocSheet';
 import { Sheet } from './Sheet';
 
-type Props = { filter: Filter; onFilter: (f: Filter) => void; onClose: () => void };
+type Props = { filter: Filter; onFilter: (f: Filter) => void; stream: MediaStream | null; onClose: () => void };
 
-export function Settings({ filter, onFilter, onClose }: Props) {
+export function Settings({ filter, onFilter, stream, onClose }: Props) {
   const [used, setUsed] = useState<Usage | null>(null);
   const [dev, setDev] = useState<Device | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [ex, setEx] = useState(loadExportOpts);
+  const [view, setView] = useState<'backup' | 'restore' | null>(null);
   const setExport = (p: Partial<ExportOpts>) => { const n = { ...ex, ...p }; saveExportOpts(n); setEx(n); };
 
   const measure = () => Promise.all([usage().then(setUsed, () => setNote('쓴 용량을 재지 못했습니다.')), device().then(setDev)]);
@@ -41,6 +43,9 @@ export function Settings({ filter, onFilter, onClose }: Props) {
       await measure();
     }
   }
+
+  if (view === 'backup') return <BackupSheet stream={stream} onClose={() => { setView(null); measure(); }} />;
+  if (view === 'restore') return <RestoreSheet docCount={used?.docs ?? 0} onClose={() => setView(null)} />;
 
   if (asking && used) {
     return (
@@ -105,6 +110,11 @@ export function Settings({ filter, onFilter, onClose }: Props) {
           </>
         ) : <p>용량을 재는 중…</p>}
         {note && <p className="ok" role="status">{note}</p>}
+      </section>
+      <section className="storage" aria-label="보관함 백업">
+        <h3>보관함 백업</h3>
+        <button className="sheet-btn" onClick={() => setView('backup')}>보관함 백업 만들기<small>작업 공간·문서·쪽 사진·설정을 파일 하나로. 기기를 바꾸거나 주소가 바뀔 때 옮겨요</small></button>
+        <button className="sheet-btn" onClick={() => setView('restore')}>백업에서 가져오기<small>파일 앱의 백업을 골라 지금 것과 합치거나 전부 바꿔요</small></button>
       </section>
       <button className="sheet-btn plain" onClick={onClose}>닫기</button>
     </Sheet>

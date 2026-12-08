@@ -265,6 +265,11 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await saved.getByLabel('PDF 이름').fill('12월 점심 영수증');
   await saved.getByLabel('PDF 이름').blur();
   await shot('07-export');
+  await saved.getByRole('radio', { name: '사진(JPEG)' }).click();
+  await saved.getByRole('radio', { name: '보통' }).click();
+  await expect(saved.getByText(/^사진 3개/)).toBeVisible({ timeout: 20_000 });
+  await shot('24-export-photo');
+  await saved.getByRole('radio', { name: 'PDF' }).click();
   await saved.getByRole('button', { name: '닫기' }).click();
 
   // 다른 공간에도 문서를 몇 개
@@ -315,6 +320,12 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await B('설정').click();
   await expect(page.getByRole('region', { name: '저장 공간' })).toContainText('쓰는 중');
   await shot('22-settings-storage');
+  await page.getByRole('region', { name: '기본 내보내기' }).scrollIntoViewIfNeeded();
+  await page.locator('.sheet').evaluate((e) => e.scrollTo(0, e.scrollHeight));
+  await shot('25-settings-export-backup');
+  await B(/보관함 백업 만들기/).click();
+  await expect(page.getByRole('radio', { name: '원본 포함' })).toContainText('MB');
+  await shot('26-backup');
   await ctx.close();
 
   // 예전 버전에서 만든 PDF: 쪽을 고칠 수 없다고 알린다

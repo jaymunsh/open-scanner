@@ -132,8 +132,8 @@ test('PC는 PDF·JPEG가 아닌 것, 내용이 다른 것, 이상한 이름을 �
       await attempt(new File(['%PDF-1.4', new Uint8Array(20e6)], 'big.pdf', { type: 'application/pdf' })), // 조각 나눠 보내기
     ];
   }, code);
-  expect(results[0]).toContain('PDF나 JPEG만 받습니다');
-  expect(results[1]).toContain('PDF나 JPEG가 아닙니다');
+  expect(results[0]).toContain('PDF·JPEG·ZIP만 받습니다');
+  expect(results[1]).toContain('PDF·JPEG·ZIP이 아닙니다');
   expect(results[2]).toMatch(/^saved:scan-\d+\.pdf$/);
   expect(results[3]).toBe('saved:abc.pdf');
   expect(results[4]).toBe('saved:big.pdf');

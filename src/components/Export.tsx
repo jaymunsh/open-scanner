@@ -114,7 +114,7 @@ export function ExportPanel({ items, opts, setOpts, onPc }: Props) {
           )}
         </div>
       )}
-      <p className="sheet-note" role="status">
+      <p className="sheet-note" aria-live="polite">
         {files
           ? `${o.format === 'pdf' ? 'PDF' : '사진'} ${files.length}개 · ${fmtSize(total)}${o.format === 'jpg' ? ' · 공유 → ‘이미지 저장’이면 사진 앱에 들어가요' : ''}`
           : '파일 준비 중…'}

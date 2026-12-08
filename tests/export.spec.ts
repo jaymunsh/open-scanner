@@ -1,16 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { addPhoto, DEV, openSpace } from './helpers';
+import { addPhoto, DEV, openSpace, zipNames } from './helpers';
 
 // 내보내기: 형식(PDF / 사진 JPEG)·화질(고화질·보통·작게)·용지(사진 비율 / A4), 공유가 안 될 때 기기에 저장(ZIP).
-
-/** ZIP 안 파일 이름. 내용 확인(CRC)까지 한다. macOS unzip은 UTF-8 이름을 깨뜨려서 Python zipfile로 연다 */
-export const zipNames = (path: string) =>
-  execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print("\\n".join(z.namelist()))', path]).toString().trim().split('\n');
 
 type Row = { quality: string; w: number; h: number; size: number; bwW: number; bwH: number; bwSize: number };
 
@@ -133,7 +128,7 @@ test('사진으로 내보내기: 쪽마다 JPEG를 한 번에 공유하고, 고�
   await expect(sheet.getByRole('radio', { name: '용지' })).toHaveCount(0); // 용지는 PDF만
   for (const q of ['고화질', '보통', '작게']) await expect(sheet.getByRole('radio', { name: q })).toContainText(/약 \d+\.\dMB/);
   await sheet.getByRole('radio', { name: '작게' }).click();
-  await expect(sheet.getByRole('status').filter({ hasText: '사진 2개' })).toBeVisible({ timeout: 20_000 });
+  await expect(sheet.getByText(/^사진 2개/)).toBeVisible({ timeout: 20_000 });
   await sheet.getByRole('button', { name: '공유' }).click();
   const shared = await sharedFiles(page, 2);
   expect(shared.map((f) => f.name)).toEqual(['회의-01.jpg', '회의-02.jpg']);
@@ -153,7 +148,7 @@ test('공유가 실패하면 ZIP으로 기기에 저장하고, 공유 기능이 
   // PDF는 한 파일이라 그대로 내려받는다 (A4에 맞춤으로 다시 만든 것)
   await sheet.getByRole('radio', { name: 'PDF' }).click();
   await sheet.getByRole('radio', { name: 'A4에 맞춤' }).click();
-  await expect(sheet.getByRole('status').filter({ hasText: 'PDF 1개' })).toBeVisible({ timeout: 20_000 });
+  await expect(sheet.getByText(/^PDF 1개/)).toBeVisible({ timeout: 20_000 });
   const [pdf] = await Promise.all([page.waitForEvent('download'), sheet.getByRole('button', { name: '기기에 저장' }).click()]);
   expect(pdf.suggestedFilename()).toBe('영수증.pdf');
   const doc = await PDFDocument.load(readFileSync((await pdf.path())!));

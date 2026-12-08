@@ -886,7 +886,7 @@ export default function App() {
         </div>
       )}
 
-      {settings && <Settings filter={defaultFilter} onFilter={setDefaultFilter} onClose={() => setSettings(false)} />}
+      {settings && <Settings filter={defaultFilter} onFilter={setDefaultFilter} stream={stream} onClose={() => setSettings(false)} />}
 
       {discarding && (
         <Sheet label="모두 버리기" onClose={() => setDiscarding(false)}>

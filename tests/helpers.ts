@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 
 // 다른 작업 폴더와 동시에 돌릴 때는 TEST_PORT=5295 처럼 포트를 바꾼다 (빌드본은 +1)
 export const PORT = Number(process.env.TEST_PORT ?? 5195);
@@ -74,3 +75,7 @@ export async function newSpace(page: Page, name: string) {
   await page.getByLabel('공간 이름').fill(name);
   return page.getByRole('dialog', { name: '새 작업 공간' });
 }
+
+/** ZIP 안 파일 이름. 내용 확인(CRC)까지 한다. macOS unzip은 UTF-8 이름을 깨뜨려서 Python zipfile로 연다 */
+export const zipNames = (path: string) =>
+  execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print("\\n".join(z.namelist()))', path]).toString().trim().split('\n');
