@@ -5,7 +5,7 @@ import { Editor } from './components/Editor';
 import { Library } from './components/Library';
 import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
-import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
+import { defaultQuad, splitQuad, tooTilted, type Point, type Quad, type Split } from './scan/detect';
 import type { Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import { useLiveQuad, type DetectStatus } from './scan/useLiveQuad';
@@ -313,6 +313,7 @@ export default function App() {
           </svg>
         )}
         {auto && ready && !overlay && <p className="auto-hint" role="status">{busy ? '처리 중…' : AUTO_HINT[autoState]}</p>}
+        {liveQuad && !book && !overlay && tooTilted(liveQuad) && <p className="tilt-hint" role="status">조금 더 위에서 비춰 주세요</p>}
         {error && <p className="notice">{error}<br />아래 &lsquo;사진&rsquo;으로 이미지를 불러올 수 있습니다.</p>}
         {!error && !ready && <p className="notice">카메라를 켜는 중…</p>}
         {message && <p className="toast" role="status">{message}</p>}

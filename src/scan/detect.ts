@@ -95,10 +95,17 @@ export function orderQuad(p: Point[]): Quad {
 }
 
 /**
+ * 휴대폰 1배 카메라의 초점거리(긴 변 대비). 35mm 환산 24~28mm ≈ 0.69~0.81. 보정 값을 바꾸려면 여기.
+ * ponytail: 모든 카메라에 같은 값. 기기별로 많이 어긋나면 MediaStreamTrack 설정/EXIF로 기기별 값을 쓴다.
+ */
+export const FOCAL = 0.75;
+
+/**
  * 찍힌 사각형에서 실제 종이의 가로/세로 비율을 추정한다.
- * Zhang & He, "Whiteboard scanning and image enhancement"(2007)의 방법:
- * 주점을 사진 가운데로 두고 초점거리까지 함께 추정한다. 추정이 불안정하면
- * (종이를 거의 정면에서 찍었을 때) 원근이 없다고 보고 변 길이 비율을 쓴다.
+ * Zhang & He, "Whiteboard scanning and image enhancement"(2007)의 식에서 주점은 사진 가운데,
+ * 초점거리는 FOCAL로 둔다. 예전엔 초점거리도 사각형에서 추정했는데, 휴대폰을 앞뒤로만 기울여
+ * 찍으면(가장 흔한 자세) 한쪽 소실점이 거의 무한대라 추정이 크게 흔들렸고, 범위를 벗어나면
+ * 원근을 무시한 변 길이 비율로 떨어져 A4가 0.87처럼 납작해졌다.
  */
 export function pageAspect(q: Quad, imgW: number, imgH: number): number {
   const u0 = imgW / 2, v0 = imgH / 2;
@@ -111,21 +118,159 @@ export function pageAspect(q: Quad, imgW: number, imgH: number): number {
   const k3 = dot(cross(m1, m4), m2) / dot(cross(m3, m4), m2);
   const n2 = m2.map((v, i) => k2 * v - m1[i]);
   const n3 = m3.map((v, i) => k3 * v - m1[i]);
-  const affine = Math.sqrt((n2[0] ** 2 + n2[1] ** 2) / (n3[0] ** 2 + n3[1] ** 2));
-  if (Math.abs(n2[2]) < 1e-6 || Math.abs(n3[2]) < 1e-6) return affine;
-  const f2 = -((n2[0] * n3[0] - (n2[0] * n3[2] + n2[2] * n3[0]) * u0 + n2[2] * n3[2] * u0 * u0)
-    + (n2[1] * n3[1] - (n2[1] * n3[2] + n2[2] * n3[1]) * v0 + n2[2] * n3[2] * v0 * v0)) / (n2[2] * n3[2]);
-  // 휴대폰 카메라의 초점거리는 대략 긴 변의 0.5~3배. 벗어나면 추정을 믿지 않는다.
-  const side = Math.max(imgW, imgH);
-  if (!(f2 > (0.3 * side) ** 2 && f2 < (5 * side) ** 2)) return affine;
+  const f2 = (FOCAL * Math.max(imgW, imgH)) ** 2;
   const norm2 = (n: number[]) => ((n[0] - u0 * n[2]) ** 2 + (n[1] - v0 * n[2]) ** 2) / f2 + n[2] ** 2;
-  return Math.sqrt(norm2(n2) / norm2(n3));
+  const r = Math.sqrt(norm2(n2) / norm2(n3));
+  if (Number.isFinite(r) && r > 0) return r;
+  const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  return (dist(q[0], q[1]) + dist(q[3], q[2])) / (dist(q[0], q[3]) + dist(q[1], q[2]));
+}
+
+/** 흔한 용지 비율(짧은 변/긴 변): A4·A5·B5(≈A 계열과 같은 비율), Letter. 4% 안이면 그 비율로 맞춘다. */
+const PAPER = [210 / 297, 216 / 279.4];
+export function snapPaper(r: number): number {
+  const s = r > 1 ? 1 / r : r;
+  const best = PAPER.reduce((a, b) => (Math.abs(b / s - 1) < Math.abs(a / s - 1) ? b : a));
+  const out = Math.abs(best / s - 1) < 0.04 ? best : s;
+  return r > 1 ? 1 / out : out;
+}
+
+/** 찍을 때 안내용: 마주 보는 변 길이 차가 크면(비스듬히 찍음) true */
+export function tooTilted(q: Quad): boolean {
+  const d = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  const r = (a: number, b: number) => Math.min(a, b) / Math.max(a, b);
+  return Math.min(r(d(q[0], q[1]), d(q[3], q[2])), r(d(q[0], q[3]), d(q[1], q[2]))) < 0.85;
+}
+
+/**
+ * 모서리 다듬기(원본 해상도). 작은 영상에서 찾은 사각형은 볼록 껍질을 근사한 것이라
+ * 집게 쪽으로 끌리거나 몇 px씩 어긋난다. 각 변을 따라 수직 방향으로 "안쪽 밝음 → 바깥 어두움"
+ * 계단이 가장 센 점을 모으고, RANSAC으로 직선을 맞춰(집게·그림자처럼 벗어난 점은 버린다)
+ * 이웃한 두 변 직선의 교점을 모서리로 삼는다. 변을 못 맞추면 그 변은 원래대로 둔다.
+ */
+export function refineQuad(cv: CV, src: CV, q: Quad): Quad {
+  const gray = new cv.Mat();
+  cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+  const W = gray.cols, H = gray.rows, px = gray.data as Uint8Array;
+  try {
+    const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+    const band = Math.max(8, 0.06 * Math.min(dist(q[0], q[1]), dist(q[1], q[2])));
+    const step = Math.max(3, Math.round(band / 5)); // 계단 폭: 글자 획(가늘다)은 약하게, 종이 가장자리는 세게
+    const at = (x: number, y: number) => {
+      const xi = Math.round(x), yi = Math.round(y);
+      return xi < 0 || yi < 0 || xi >= W || yi >= H ? NaN : px[yi * W + xi];
+    };
+    type Line = { p: Point; u: Point };
+    const lines: Line[] = q.map((a, i) => {
+      const b = q[(i + 1) % 4], L = dist(a, b);
+      const t = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+      const n = { x: t.y, y: -t.x }; // 바깥쪽 (모서리가 시계 방향)
+      const coarse: Line = { p: a, u: t };
+      const pts: Point[] = [];
+      const N = 60, R = Math.round(band) + step;
+      for (let k = 0; k <= N; k++) {
+        const c = { x: a.x + (b.x - a.x) * (0.08 + 0.84 * k / N), y: a.y + (b.y - a.y) * (0.08 + 0.84 * k / N) };
+        const v: number[] = [];
+        for (let s = -R; s <= R; s++) {
+          let sum = 0;
+          for (let j = -2; j <= 2; j++) sum += at(c.x + s * n.x + j * t.x, c.y + s * n.y + j * t.y);
+          v.push(sum / 5);
+        }
+        const pre = [0];
+        for (const x of v) pre.push(pre[pre.length - 1] + x);
+        let best = 20, bs = NaN; // 밝기 차 20 미만은 가장자리로 보지 않는다
+        for (let i = step; i + step <= v.length; i++) {
+          const g = (pre[i] - pre[i - step]) / step - (pre[i + step] - pre[i]) / step;
+          if (g > best) { best = g; bs = i - R; }
+        }
+        if (Number.isFinite(bs) && Math.abs(bs) <= band) pts.push({ x: c.x + bs * n.x, y: c.y + bs * n.y });
+      }
+      return fitLine(pts, Math.max(1.5, band / 15), N * 0.35) ?? coarse;
+    });
+    const out = q.map((p0, i) => {
+      const l1 = lines[(i + 3) % 4], l2 = lines[i];
+      const den = l1.u.x * l2.u.y - l1.u.y * l2.u.x;
+      if (Math.abs(den) < 1e-6) return p0;
+      const s = ((l2.p.x - l1.p.x) * l2.u.y - (l2.p.y - l1.p.y) * l2.u.x) / den;
+      const p = { x: l1.p.x + s * l1.u.x, y: l1.p.y + s * l1.u.y };
+      return dist(p, p0) < 2 * band && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H ? p : p0;
+    });
+    return out as Quad;
+  } finally {
+    gray.delete();
+  }
+}
+
+/** RANSAC(모든 점 쌍을 후보로) → 들어맞는 점들로 최소제곱 직선. 들어맞는 점이 minIn보다 적으면 null. */
+function fitLine(pts: Point[], tol: number, minIn: number): { p: Point; u: Point } | null {
+  let bestIn: Point[] = [];
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+    const a = pts[i], b = pts[j], L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (L < 1) continue;
+    const nx = (b.y - a.y) / L, ny = -(b.x - a.x) / L;
+    const inl = pts.filter((p) => Math.abs((p.x - a.x) * nx + (p.y - a.y) * ny) < tol);
+    if (inl.length > bestIn.length) bestIn = inl;
+  }
+  if (bestIn.length < minIn) return null;
+  const mx = bestIn.reduce((s, p) => s + p.x, 0) / bestIn.length, my = bestIn.reduce((s, p) => s + p.y, 0) / bestIn.length;
+  let a = 0, b = 0, c = 0;
+  for (const p of bestIn) { a += (p.x - mx) ** 2; b += (p.x - mx) * (p.y - my); c += (p.y - my) ** 2; }
+  const th = 0.5 * Math.atan2(2 * b, a - c);
+  return { p: { x: mx, y: my }, u: { x: Math.cos(th), y: Math.sin(th) } };
+}
+
+/**
+ * 펴진 페이지에 남은 글줄 기울기(도, 시계 방향 +). 줄인 흑백 이진 영상의 글자 점들을 ±5° 안에서 돌려 가며
+ * 가로 투영이 가장 뾰족한 각을 고른다. 글줄이 없으면(투영이 고르면) null.
+ */
+export function textSkew(cv: CV, rgba: CV): number | null {
+  const k = Math.min(1, 800 / Math.max(rgba.cols, rgba.rows));
+  const small = new cv.Mat(), bin = new cv.Mat();
+  try {
+    cv.resize(rgba, small, new cv.Size(0, 0), k, k, cv.INTER_AREA);
+    cv.cvtColor(small, small, cv.COLOR_RGBA2GRAY);
+    cv.adaptiveThreshold(small, bin, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, 25, 15);
+    const W = bin.cols, H = bin.rows, d = bin.data as Uint8Array;
+    const xs: number[] = [], ys: number[] = [];
+    const mx = Math.round(W * 0.05), my = Math.round(H * 0.05); // 가장자리 그림자·테두리는 뺀다
+    for (let y = my; y < H - my; y++) for (let x = mx; x < W - mx; x++) if (d[y * W + x]) { xs.push(x - W / 2); ys.push(y - H / 2); }
+    if (xs.length < W * H * 0.003) return null;
+    const bins = Math.ceil(Math.hypot(W, H)) + 2;
+    const hist = new Float64Array(bins);
+    const score = (deg: number) => {
+      const s = Math.sin(deg * Math.PI / 180), c = Math.cos(deg * Math.PI / 180);
+      hist.fill(0);
+      for (let i = 0; i < xs.length; i++) hist[Math.round(ys[i] * c - xs[i] * s + bins / 2)]++;
+      let e = 0;
+      for (const h of hist) e += h * h;
+      return e;
+    };
+    let best = 0, bestS = -1;
+    for (let a = -5; a <= 5.001; a += 0.1) { const s = score(a); if (s > bestS) { bestS = s; best = a; } }
+    for (let a = best - 0.1; a <= best + 0.1; a += 0.02) { const s = score(a); if (s > bestS) { bestS = s; best = a; } }
+    // 글줄이 있으면 맞는 각에서 투영이 뾰족하다: 3° 벗어난 각보다 확실히 커야 한다
+    if (bestS < 1.3 * Math.max(score(best - 3), score(best + 3))) return null;
+    return best;
+  } finally {
+    small.delete(); bin.delete();
+  }
+}
+
+/** 남은 글줄 기울기를 재서 똑바로 돌린다. 기울기가 없거나 글줄이 없으면 그대로(null). 새 Mat은 호출한 쪽이 delete. */
+export function deskew(cv: CV, m: CV): CV | null {
+  const a = textSkew(cv, m);
+  if (a === null || Math.abs(a) < 0.1) return null;
+  const R = cv.getRotationMatrix2D(new cv.Point(m.cols / 2, m.rows / 2), a, 1);
+  const out = new cv.Mat();
+  cv.warpAffine(m, out, R, new cv.Size(m.cols, m.rows), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+  R.delete();
+  return out;
 }
 
 /** 원근 보정 결과 크기: 추정한 비율을 지키면서 사진에 찍힌 긴 변 길이만큼의 해상도를 쓴다. */
 export function pageSize(q: Quad, imgW: number, imgH: number): { w: number; h: number } {
   const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
-  const ratio = pageAspect(q, imgW, imgH);
+  const ratio = snapPaper(pageAspect(q, imgW, imgH));
   const w0 = Math.max(dist(q[0], q[1]), dist(q[3], q[2]));
   const h0 = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
   return w0 / ratio >= h0

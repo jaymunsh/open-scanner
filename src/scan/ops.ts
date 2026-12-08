@@ -1,6 +1,6 @@
 // 무거운 이미지 처리는 전부 여기서(보통 Worker 안에서 돈다): 실시간 인식, 겹쳐 찍기, 원근 보정, 필터, JPEG 인코딩.
 // 화면 스레드는 프레임을 넘기고 결과만 받는다.
-import { DETECT_SIZE, detectQuad, findSplit, warpQuad, type Quad, type Split } from './detect';
+import { DETECT_SIZE, deskew, detectQuad, findSplit, refineQuad, warpQuad, type Quad, type Split } from './detect';
 import { dewarp, lineDeviation } from './dewarp';
 import { applyFilter, type Filter } from './enhance';
 import { loadOpenCV, type CV } from './opencv';
@@ -40,7 +40,9 @@ function find(m: CV, book: boolean): { quad: Quad | null; split: Split | null } 
   try {
     cv.resize(m, small, new cv.Size(0, 0), k, k, cv.INTER_AREA);
     const q = detectQuad(cv, small, book);
-    const quad = q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
+    const coarse = q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
+    // 문서는 변을 직선으로 다시 맞춘다. 책은 변이 휘어 있어 거친 사각형 그대로 쓴다.
+    const quad = coarse && !book ? refineQuad(cv, m, coarse) : coarse;
     return { quad, split: book && quad ? findSplit(cv, m, quad) : null };
   } finally {
     small.delete();
@@ -140,6 +142,9 @@ const ops = {
       const r = dewarp(cv, flat);
       dewarpMs = Math.round(r.ms);
       if ('mat' in r) { flat.delete(); flat = r.mat; } else dewarpFail = r.fail;
+    } else {
+      const straight = deskew(cv, flat); // 모서리가 조금 어긋나 남은 기울기
+      if (straight) { flat.delete(); flat = straight; }
     }
     const out = applyFilter(cv, flat, filter);
     flat.delete();
