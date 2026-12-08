@@ -184,3 +184,45 @@ test('겹쳐 찍기 정렬: 조금 밀리거나 돈 프레임은 쓰고, 전혀 
   expect(r.used).toBe(3);
   expect(r.quad).not.toBeNull();
 });
+
+test('책 모드: 펼친 책을 두 쪽으로 나눠 펴고, 나누는 선을 옮길 수 있다', async ({ page }) => {
+  await page.goto(DEV);
+  await page.getByRole('button', { name: '책' }).click();
+  await page.locator('input[type=file]').setInputFiles('tests/fixtures/book-strong.jpg');
+  const line = page.locator('.editor line.split');
+  await expect(line).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('button', { name: '두 쪽 나누기' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '휜 페이지 펴기' })).toHaveAttribute('aria-pressed', 'true');
+  // 책등(가운데 그림자)을 찾았는지: 나누는 선이 사진 가로 가운데 근처
+  const x = Number(await line.getAttribute('x1'));
+  expect(Math.abs(x - 4032 / 2)).toBeLessThan(250);
+  const before = await line.getAttribute('x2');
+  const box = (await page.locator('.split-handle[data-split="1"] circle').last().boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 2, box.y, { steps: 3 });
+  await page.mouse.up();
+  expect(await line.getAttribute('x2')).not.toBe(before);
+
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(page.locator('.thumb')).toHaveCount(2, { timeout: 20_000 });
+  await expect(page.locator('.thumb .warn')).toHaveCount(0);
+  for (const i of [0, 1]) {
+    await page.locator('.thumb').nth(i).click();
+    const p = await inspectPage(page);
+    expect(p.h / p.w, `${i + 1}쪽은 세로 페이지`).toBeGreaterThan(1.2);
+    await expect(page.locator('.page-note')).toHaveCount(0);
+    await page.getByRole('button', { name: '닫기' }).click();
+  }
+});
+
+test('책 모드: 글줄이 없으면 펴기 실패를 표시하고 원근 보정만 쓴다', async ({ page }) => {
+  await page.goto(DEV);
+  await page.getByRole('button', { name: '책' }).click();
+  await page.getByRole('button', { name: '촬영' }).click(); // 가상 카메라 화면에는 글자가 없다
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(page.locator('.thumb')).toHaveCount(2, { timeout: 20_000 });
+  await expect(page.locator('.thumb .warn')).toHaveCount(2);
+  await page.locator('.thumb').first().click();
+  await expect(page.locator('.page-note')).toContainText('휜 페이지 펴기 실패');
+});

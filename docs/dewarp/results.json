@@ -1,0 +1,74 @@
+[
+ {
+  "name": "book-gentle-L",
+  "dewarpMs": 106,
+  "before": {
+   "spans": 32,
+   "rms": 1.315476887523413
+  },
+  "after": {
+   "spans": 31,
+   "rms": 0.7929743941626505
+  }
+ },
+ {
+  "name": "book-gentle-R",
+  "dewarpMs": 79,
+  "before": {
+   "spans": 30,
+   "rms": 1.2529492436087262
+  },
+  "after": {
+   "spans": 27,
+   "rms": 0.6429380504875124
+  }
+ },
+ {
+  "name": "book-strong-L",
+  "dewarpMs": 125,
+  "before": {
+   "spans": 26,
+   "rms": 1.311941961316406
+  },
+  "after": {
+   "spans": 26,
+   "rms": 0.581009796779159
+  }
+ },
+ {
+  "name": "book-strong-R",
+  "dewarpMs": 182,
+  "before": {
+   "spans": 28,
+   "rms": 1.5574502134505652
+  },
+  "after": {
+   "spans": 27,
+   "rms": 0.3895006734438655
+  }
+ },
+ {
+  "name": "boston_cooking_a",
+  "dewarpMs": 285,
+  "before": {
+   "spans": 40,
+   "rms": 1.3939993419032934
+  },
+  "after": {
+   "spans": 37,
+   "rms": 0.8231898202509141
+  }
+ },
+ {
+  "name": "linguistics_thesis_a",
+  "dewarpMs": 419,
+  "before": {
+   "spans": 20,
+   "rms": 0.8726144832794547
+  },
+  "after": {
+   "spans": 19,
+   "rms": 0.6524394923630743
+  }
+ }
+]

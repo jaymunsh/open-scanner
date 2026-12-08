@@ -1,22 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Point, Quad } from '../scan/detect';
+import type { Point, Quad, Split } from '../scan/detect';
 import { FILTERS, type Filter } from '../scan/enhance';
 
 type Props = {
   image: { blob: Blob; width: number; height: number }; // 촬영 원본
   quad: Quad;
   filter: Filter;
+  /** 책 펼침: 두 쪽을 나누는 선. 없으면 한 장짜리 */
+  split?: Split | null;
+  /** 휜 페이지 펴기 켜기/끄기. undefined면 스위치를 숨긴다 */
+  dewarp?: boolean;
   cancelLabel: string;
   onCancel: () => void;
-  onConfirm: (quad: Quad, filter: Filter) => Promise<void>;
+  onConfirm: (quad: Quad, filter: Filter, book: { split: Split | null; dewarp: boolean }) => Promise<void>;
 };
 
 const HANDLE_PX = 12; // 화면에서 보이는 모서리 점 반지름
 const LOUPE_PX = 120;
 
 /** 찍은 사진 위에서 네 모서리를 손으로 끌어 맞추고 필터를 고른다. */
-export function Editor({ image, quad: initial, filter: initialFilter, cancelLabel, onCancel, onConfirm }: Props) {
+export function Editor({ image, quad: initial, filter: initialFilter, split: initialSplit, dewarp: initialDewarp, cancelLabel, onCancel, onConfirm }: Props) {
   const [quad, setQuad] = useState<Quad>(initial);
+  const [split, setSplit] = useState<Split | null>(initialSplit ?? null);
+  const [splitOn, setSplitOn] = useState(!!initialSplit);
+  const [dewarp, setDewarp] = useState(!!initialDewarp);
   const [filter, setFilter] = useState<Filter>(initialFilter);
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
@@ -68,15 +75,18 @@ export function Editor({ image, quad: initial, filter: initialFilter, cancelLabe
     g.moveTo(0, LOUPE_PX / 2); g.lineTo(LOUPE_PX, LOUPE_PX / 2); g.stroke();
   }
 
+  // 끌 수 있는 점: 0~3 모서리, 4~5 나누는 선의 위·아래 끝
+  const pointAt = (i: number) => (i < 4 ? quad[i] : split![i - 4]);
   function onDown(i: number, e: React.PointerEvent) {
     svgRef.current!.setPointerCapture(e.pointerId);
     setDrag(i);
-    drawLoupe(quad[i]);
+    drawLoupe(pointAt(i));
   }
   function onMove(e: React.PointerEvent) {
     if (drag === null) return;
     const p = toImage(e);
-    setQuad((q) => q.map((v, i) => (i === drag ? p : v)) as Quad);
+    if (drag < 4) setQuad((q) => q.map((v, i) => (i === drag ? p : v)) as Quad);
+    else setSplit((sp) => sp!.map((v, i) => (i === drag - 4 ? p : v)) as Split);
     drawLoupe(p);
   }
 
@@ -84,7 +94,7 @@ export function Editor({ image, quad: initial, filter: initialFilter, cancelLabe
     setBusy(true);
     // 무거운 처리 전에 '처리 중' 화면을 먼저 그린다.
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
-    try { await onConfirm(quad, filter); } finally { setBusy(false); }
+    try { await onConfirm(quad, filter, { split: splitOn ? split : null, dewarp }); } finally { setBusy(false); }
   }
 
   const r = HANDLE_PX / scale;
@@ -106,6 +116,17 @@ export function Editor({ image, quad: initial, filter: initialFilter, cancelLabe
         >
           {url && <image href={url} width={W} height={H} />}
           <polygon className="quad" points={quad.map((p) => `${p.x},${p.y}`).join(' ')} strokeWidth={2 / scale} />
+          {split && splitOn && (
+            <>
+              <line className="split" x1={split[0].x} y1={split[0].y} x2={split[1].x} y2={split[1].y} strokeWidth={2 / scale} strokeDasharray={`${8 / scale} ${6 / scale}`} />
+              {split.map((p, i) => (
+                <g key={`s${i}`} className="handle split-handle" onPointerDown={(e) => onDown(4 + i, e)} data-split={i}>
+                  <circle cx={p.x} cy={p.y} r={r * 2.5} fill="transparent" />
+                  <circle cx={p.x} cy={p.y} r={r * 0.8} strokeWidth={2 / scale} />
+                </g>
+              ))}
+            </>
+          )}
           {quad.map((p, i) => (
             <g key={i} className="handle" onPointerDown={(e) => onDown(i, e)} data-corner={i}>
               <circle cx={p.x} cy={p.y} r={r * 2.5} fill="transparent" />
@@ -116,6 +137,12 @@ export function Editor({ image, quad: initial, filter: initialFilter, cancelLabe
         <canvas ref={loupeRef} className={loupeRight ? 'loupe right' : 'loupe'} hidden={drag === null} width={LOUPE_PX} height={LOUPE_PX} />
         {busy && <p className="busy">처리 중…</p>}
       </div>
+      {(split || initialDewarp !== undefined) && (
+        <div className="chips">
+          {split && <button className="switch" aria-pressed={splitOn} onClick={() => setSplitOn((v) => !v)} disabled={busy}>두 쪽 나누기</button>}
+          {initialDewarp !== undefined && <button className="switch" aria-pressed={dewarp} onClick={() => setDewarp((v) => !v)} disabled={busy}>휜 페이지 펴기</button>}
+        </div>
+      )}
       <div className="chips" role="radiogroup" aria-label="필터">
         {FILTERS.map((f) => (
           <button key={f.id} role="radio" aria-checked={filter === f.id} onClick={() => setFilter(f.id)} disabled={busy}>

@@ -29,8 +29,9 @@ function call<K extends keyof Ops>(op: K, args: unknown[], transfer: Transferabl
 
 export const scan = {
   ready: () => call('ready', []),
-  live: (img: ImageData) => call('live', [img], [img.data.buffer]),
-  capture: (frames: ImageBitmap[]) => call('capture', [frames], frames),
-  find: (blob: Blob) => call('find', [blob]),
-  process: (blob: Blob, quad: Quad, filter: Filter) => call('process', [blob, quad, filter]),
+  live: (img: ImageData, book = false) => call('live', [img, book], [img.data.buffer]),
+  capture: (frames: ImageBitmap[], book = false) => call('capture', [frames, book], frames),
+  find: (blob: Blob, book = false) => call('find', [blob, book]),
+  measure: (blob: Blob) => call('measure', [blob]),
+  process: (blob: Blob, quad: Quad, filter: Filter, dewarp = false) => call('process', [blob, quad, filter, dewarp]),
 };

@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 // 무거운 이미지 처리는 전부 여기서: 실시간 인식, 겹쳐 찍기, 원근 보정, 필터, JPEG 인코딩.
 // 화면 스레드는 프레임을 넘기고 결과만 받는다.
-import { DETECT_SIZE, detectQuad, warpQuad, type Quad } from './detect';
+import { DETECT_SIZE, detectQuad, findSplit, warpQuad, type Quad, type Split } from './detect';
+import { dewarp, lineDeviation } from './dewarp';
 import { applyFilter, type Filter } from './enhance';
 import { loadOpenCV, type CV } from './opencv';
 
@@ -33,14 +34,15 @@ async function encode(m: CV, quality: number, maxSide = 0): Promise<Blob> {
   }
 }
 
-/** 원본 해상도 Mat에서 문서를 찾아 원본 좌표로 돌려준다. */
-function find(m: CV): Quad | null {
+/** 원본 해상도 Mat에서 문서(책이면 펼친 두 쪽 전체)를 찾아 원본 좌표로 돌려준다. */
+function find(m: CV, book: boolean): { quad: Quad | null; split: Split | null } {
   const k = DETECT_SIZE / Math.min(m.cols, m.rows);
   const small = new cv.Mat();
   try {
     cv.resize(m, small, new cv.Size(0, 0), k, k, cv.INTER_AREA);
-    const q = detectQuad(cv, small);
-    return q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
+    const q = detectQuad(cv, small, book);
+    const quad = q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
+    return { quad, split: book && quad ? findSplit(cv, m, quad) : null };
   } finally {
     small.delete();
   }
@@ -92,34 +94,46 @@ function stack(frames: CV[]): { mat: CV; used: number } {
 const ops = {
   ready: async () => true,
   /** 실시간 인식: 작게 줄인 프레임 */
-  live: async (img: ImageData) => {
+  live: async (img: ImageData, book: boolean) => {
     const m = cv.matFromImageData(img);
-    try { return detectQuad(cv, m); } finally { m.delete(); }
+    try { return detectQuad(cv, m, book); } finally { m.delete(); }
   },
   /** 셔터: 프레임 1장(또는 겹쳐 찍기 여러 장) → 원본 JPEG + 찾은 사각형 */
-  capture: async (frames: ImageBitmap[]) => {
+  capture: async (frames: ImageBitmap[], book: boolean) => {
     const mats = frames.map(bitmapToMat);
     const { mat, used } = mats.length > 1 ? stack(mats) : { mat: mats[0], used: 1 };
     try {
-      return { original: await encode(mat, 0.92), width: mat.cols, height: mat.rows, quad: find(mat), used, total: mats.length };
+      return { original: await encode(mat, 0.92), width: mat.cols, height: mat.rows, ...find(mat, book), used, total: mats.length };
     } finally {
       new Set([mat, ...mats]).forEach((m) => m.delete());
     }
   },
   /** 불러온 사진: 크기와 찾은 사각형 */
-  find: async (blob: Blob) => {
+  find: async (blob: Blob, book: boolean) => {
     const m = await decode(blob);
-    try { return { width: m.cols, height: m.rows, quad: find(m) }; } finally { m.delete(); }
+    try { return { width: m.cols, height: m.rows, ...find(m, book) }; } finally { m.delete(); }
   },
-  /** 원근 보정 + 필터 → 결과 JPEG와 썸네일 */
-  process: async (blob: Blob, quad: Quad, filter: Filter) => {
+  /** 평가용: 글줄 직선도 (각 글줄을 직선으로 맞췄을 때 남는 오차) */
+  measure: async (blob: Blob) => {
     const m = await decode(blob);
-    const flat = warpQuad(cv, m, quad);
+    try { return lineDeviation(cv, m); } finally { m.delete(); }
+  },
+  /** 원근 보정 (+ 휜 페이지 펴기) + 필터 → 결과 JPEG와 썸네일. 펴기에 실패하면 원근 보정만 쓰고 이유를 돌려준다. */
+  process: async (blob: Blob, quad: Quad, filter: Filter, flatten = false) => {
+    const m = await decode(blob);
+    let flat = warpQuad(cv, m, quad);
     m.delete();
+    let dewarpFail: string | undefined;
+    let dewarpMs: number | undefined;
+    if (flatten) {
+      const r = dewarp(cv, flat);
+      dewarpMs = Math.round(r.ms);
+      if ('mat' in r) { flat.delete(); flat = r.mat; } else dewarpFail = r.fail;
+    }
     const out = applyFilter(cv, flat, filter);
     flat.delete();
     try {
-      return { image: await encode(out, 0.92), thumb: await encode(out, 0.8, 240), width: out.cols, height: out.rows };
+      return { image: await encode(out, 0.92), thumb: await encode(out, 0.8, 240), width: out.cols, height: out.rows, dewarpFail, dewarpMs };
     } finally {
       out.delete();
     }

@@ -11,7 +11,7 @@ export const DETECT_SIZE = 320;
  * 가장 큰 볼록 사각형 윤곽선을 문서로 본다. 좌표는 입력 이미지 기준.
  * 못 찾으면 null. 입력은 작게 줄인 RGBA Mat (Worker에서도 돌도록 canvas를 쓰지 않는다).
  */
-export function detectQuad(cv: CV, img: CV): Quad | null {
+export function detectQuad(cv: CV, img: CV, loose = false): Quad | null {
   const gray = new cv.Mat();
   const edges = new cv.Mat();
   const contours = new cv.MatVector();
@@ -36,6 +36,20 @@ export function detectQuad(cv: CV, img: CV): Quad | null {
           const d = approx.data32S;
           best = orderQuad([0, 1, 2, 3].map((k) => ({ x: d[k * 2], y: d[k * 2 + 1] })));
           bestArea = area;
+        } else if (loose) {
+          // 책: 위아래 가장자리가 휘어 꼭짓점이 4개로 안 줄어든다 → 볼록 껍질을 점점 거칠게 근사
+          const hull = new cv.Mat();
+          cv.convexHull(c, hull);
+          for (let eps = 0.03; eps <= 0.1; eps += 0.01) {
+            cv.approxPolyDP(hull, approx, eps * cv.arcLength(hull, true), true);
+            if (approx.rows === 4) {
+              const d = approx.data32S;
+              best = orderQuad([0, 1, 2, 3].map((k) => ({ x: d[k * 2], y: d[k * 2 + 1] })));
+              bestArea = area;
+              break;
+            }
+          }
+          hull.delete();
         }
         approx.delete();
       }
@@ -107,6 +121,55 @@ export function warpQuad(cv: CV, src: CV, q: Quad): CV {
   } finally {
     [from, to, M].forEach((m) => m.delete());
   }
+}
+
+/** 3×3 원근 변환을 점들에 적용 */
+function mapPoints(cv: CV, M: CV, pts: Point[]): Point[] {
+  const src = cv.matFromArray(pts.length, 1, cv.CV_32FC2, pts.flatMap((p) => [p.x, p.y]));
+  const dst = new cv.Mat();
+  cv.perspectiveTransform(src, dst, M);
+  const out = pts.map((_, i) => ({ x: dst.data32F[2 * i], y: dst.data32F[2 * i + 1] }));
+  [src, dst].forEach((m) => m.delete());
+  return out;
+}
+
+export type Split = [Point, Point]; // 나누는 선: 위 끝, 아래 끝 (원본 좌표)
+
+/**
+ * 펼친 책에서 두 쪽을 나눌 선(책등)을 찾는다: 펴 놓은 사진의 가운데 35~65% 구간에서
+ * 가장 어두운 세로줄(책등 그림자). 뚜렷하지 않으면 정가운데.
+ */
+export function findSplit(cv: CV, src: CV, q: Quad): Split {
+  const { w, h } = pageSize(q, src.cols, src.rows);
+  const ws = 400, hs = Math.max(40, Math.round(h * ws / w));
+  const corners = (W: number, H: number) => [0, 0, W, 0, W, H, 0, H];
+  const from = cv.matFromArray(4, 1, cv.CV_32FC2, q.flatMap((p) => [p.x, p.y]));
+  const to = cv.matFromArray(4, 1, cv.CV_32FC2, corners(ws, hs));
+  const M = cv.getPerspectiveTransform(from, to);
+  const Minv = cv.getPerspectiveTransform(to, from);
+  const small = new cv.Mat(), gray = new cv.Mat();
+  try {
+    cv.warpPerspective(src, small, M, new cv.Size(ws, hs), cv.INTER_AREA, cv.BORDER_REPLICATE);
+    cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
+    const col = new Float64Array(ws);
+    const y0 = Math.round(hs * 0.1), y1 = Math.round(hs * 0.9);
+    for (let y = y0; y < y1; y++) for (let x = 0; x < ws; x++) col[x] += gray.data[y * ws + x];
+    const smooth = (x: number) => { let s = 0; for (let k = -4; k <= 4; k++) s += col[Math.min(ws - 1, Math.max(0, x + k))]; return s / 9 / (y1 - y0); };
+    const band = [];
+    for (let x = Math.round(ws * 0.35); x <= Math.round(ws * 0.65); x++) band.push({ x, v: smooth(x) });
+    const min = band.reduce((a, b) => (b.v < a.v ? b : a));
+    const median = [...band].sort((a, b) => a.v - b.v)[band.length >> 1].v;
+    const x = median - min.v > 8 ? min.x : ws / 2;
+    const [top, bottom] = mapPoints(cv, Minv, [{ x, y: 0 }, { x, y: hs }]);
+    return [top, bottom];
+  } finally {
+    [from, to, M, Minv, small, gray].forEach((m) => m.delete());
+  }
+}
+
+/** 나누는 선으로 펼친 두 쪽의 사각형을 만든다: [왼쪽, 오른쪽] */
+export function splitQuad(q: Quad, s: Split): [Quad, Quad] {
+  return [[q[0], s[0], s[1], q[3]], [s[0], q[1], q[2], s[1]]];
 }
 
 /** 문서를 못 찾았을 때 쓰는 기본 사각형: 가장자리에서 조금 안쪽 */

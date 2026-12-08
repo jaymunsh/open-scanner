@@ -13,6 +13,8 @@ export type Page = {
   original?: Blob;
   quad?: Quad;
   filter?: Filter;
+  dewarp?: boolean; // 휜 페이지 펴기를 켰나 (책 모드)
+  dewarpFail?: string; // 펴기에 실패해 원근 보정만 쓴 이유
 };
 
 const STORE = 'pages';
