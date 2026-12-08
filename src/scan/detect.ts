@@ -14,14 +14,14 @@ export const DETECT_SIZE = 320;
  * 나무 무늬처럼 결이 많은 바닥은 가장자리가 종이 윤곽과 붙어 버리므로 이진화 쪽이 잡는다.
  * 집게처럼 윤곽 밖으로 튀어나온 것은 볼록 껍질을 거칠게 근사해 네 모서리로 줄인다.
  */
-export function detectQuad(cv: CV, img: CV, loose = false): Quad | null {
+export function detectQuad(cv: CV, img: CV, loose = false, minArea = 0.15): Quad | null {
   const gray = new cv.Mat();
   const map = new cv.Mat();
   const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
   const big = cv.Mat.ones(7, 7, cv.CV_8U);
   const total = img.cols * img.rows;
   let best: Quad | null = null;
-  let bestArea = total * 0.15;
+  let bestArea = total * minArea; // 사진의 15% 미만은 문서로 보지 않는다 (평가에서는 SmartDoc처럼 작게 찍힌 문서를 위해 낮춘다)
   const scan = () => {
     const contours = new cv.MatVector();
     const hierarchy = new cv.Mat();
@@ -80,7 +80,7 @@ function quadOf(cv: CV, c: CV, area: number, loose: boolean): Quad | null {
   }
 }
 
-function polyArea(q: Point[]): number {
+export function polyArea(q: Point[]): number {
   let s = 0;
   for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; s += a.x * b.y - b.x * a.y; }
   return Math.abs(s) / 2;
@@ -147,8 +147,13 @@ export function tooTilted(q: Quad): boolean {
  * 집게 쪽으로 끌리거나 몇 px씩 어긋난다. 각 변을 따라 수직 방향으로 "안쪽 밝음 → 바깥 어두움"
  * 계단이 가장 센 점을 모으고, RANSAC으로 직선을 맞춰(집게·그림자처럼 벗어난 점은 버린다)
  * 이웃한 두 변 직선의 교점을 모서리로 삼는다. 변을 못 맞추면 그 변은 원래대로 둔다.
+ * 책(book)은 위아래 변이 휘어 있으므로, 위아래 변은 모서리 가까운 구간(변 길이의 3%~BOOK_SEG)만으로
+ * 모서리마다 따로 직선을 맞춘다(휜 곡선의 모서리 쪽 접선). 양옆 변은 문서처럼 전체로 맞춘다.
  */
-export function refineQuad(cv: CV, src: CV, q: Quad): Quad {
+/** 책 위아래 변에서 모서리 접선을 맞출 구간 끝(변 길이 비율). 길수록 휜 곡선이 섞여 접선이 틀어진다(합성 책: 0.1→3px, 0.2→7px, 0.3→12px). */
+const BOOK_SEG = 0.1;
+
+export function refineQuad(cv: CV, src: CV, q: Quad, book = false, maxShift = Infinity): Quad {
   const gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
   const W = gray.cols, H = gray.rows, px = gray.data as Uint8Array;
@@ -161,15 +166,16 @@ export function refineQuad(cv: CV, src: CV, q: Quad): Quad {
       return xi < 0 || yi < 0 || xi >= W || yi >= H ? NaN : px[yi * W + xi];
     };
     type Line = { p: Point; u: Point };
-    const lines: Line[] = q.map((a, i) => {
-      const b = q[(i + 1) % 4], L = dist(a, b);
+    /** 변 i(모서리 i → i+1)의 [f0, f1] 구간에서 가장자리 점을 모아 직선을 맞춘다 */
+    const edgeLine = (i: number, f0: number, f1: number): Line => {
+      const a = q[i], b = q[(i + 1) % 4], L = dist(a, b);
       const t = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
       const n = { x: t.y, y: -t.x }; // 바깥쪽 (모서리가 시계 방향)
-      const coarse: Line = { p: a, u: t };
       const pts: Point[] = [];
       const N = 60, R = Math.round(band) + step;
       for (let k = 0; k <= N; k++) {
-        const c = { x: a.x + (b.x - a.x) * (0.08 + 0.84 * k / N), y: a.y + (b.y - a.y) * (0.08 + 0.84 * k / N) };
+        const f = f0 + (f1 - f0) * k / N;
+        const c = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
         const v: number[] = [];
         for (let s = -R; s <= R; s++) {
           let sum = 0;
@@ -185,15 +191,19 @@ export function refineQuad(cv: CV, src: CV, q: Quad): Quad {
         }
         if (Number.isFinite(bs) && Math.abs(bs) <= band) pts.push({ x: c.x + bs * n.x, y: c.y + bs * n.y });
       }
-      return fitLine(pts, Math.max(1.5, band / 15), N * 0.35) ?? coarse;
-    });
+      return fitLine(pts, Math.max(1.5, band / 15), N * 0.35) ?? { p: a, u: t };
+    };
+    const full = [0, 1, 2, 3].map((i) => (book && i % 2 === 0 ? null : edgeLine(i, 0.08, 0.92)));
+    // 모서리 i는 변 i-1의 끝과 변 i의 시작이 만나는 곳
+    const before = (i: number) => full[(i + 3) % 4] ?? edgeLine((i + 3) % 4, 1 - BOOK_SEG, 0.97);
+    const after = (i: number) => full[i] ?? edgeLine(i, 0.03, BOOK_SEG);
     const out = q.map((p0, i) => {
-      const l1 = lines[(i + 3) % 4], l2 = lines[i];
+      const l1 = before(i), l2 = after(i);
       const den = l1.u.x * l2.u.y - l1.u.y * l2.u.x;
       if (Math.abs(den) < 1e-6) return p0;
       const s = ((l2.p.x - l1.p.x) * l2.u.y - (l2.p.y - l1.p.y) * l2.u.x) / den;
       const p = { x: l1.p.x + s * l1.u.x, y: l1.p.y + s * l1.u.y };
-      return dist(p, p0) < 2 * band && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H ? p : p0;
+      return dist(p, p0) < Math.min(2 * band, maxShift) && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H ? p : p0;
     });
     return out as Quad;
   } finally {

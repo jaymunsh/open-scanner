@@ -1,35 +1,10 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { DEV } from './helpers';
+import { drawWoodScene, WOOD_PAPER } from './scenes';
 
 // 오너 iPhone에서 인식이 안 된 장면을 흉내 낸다: 나뭇결 바닥 위 흰 종이 묶음, 위에 튀어나온 집게.
 // (실제 사진은 개인 문서라 넣지 않는다.) 세로 화면 카메라처럼 세로로 긴 프레임.
-const W = 1440, H = 1920;
-const PAPER = [[0.2, 0.2], [0.8, 0.18], [0.82, 0.84], [0.19, 0.86]].map(([x, y]) => ({ x: x * W, y: y * H }));
-
-/** 브라우저 안에서 장면을 canvas에 그린다 (page.evaluate / addInitScript로 넘긴다) */
-function drawScene(c: HTMLCanvasElement, paper: { x: number; y: number }[]) {
-  const g = c.getContext('2d')!;
-  const { width: w, height: h } = c;
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  g.fillStyle = '#8a5a2e';
-  g.fillRect(0, 0, w, h);
-  for (let y = 0; y < h; y += 4) { // 나뭇결: 진하고 연한 물결 줄
-    g.strokeStyle = `rgba(${rnd() < 0.5 ? '40,20,5' : '200,150,90'},${0.2 + rnd() * 0.5})`;
-    g.lineWidth = 1 + rnd() * 3;
-    g.beginPath();
-    for (let x = 0; x <= w; x += 40) g.lineTo(x, y + Math.sin(x / 90 + y / 50) * 6);
-    g.stroke();
-  }
-  g.fillStyle = '#f2f1ea';
-  g.beginPath(); paper.forEach((p) => g.lineTo(p.x, p.y)); g.closePath(); g.fill();
-  g.fillStyle = '#333';
-  for (let i = 0; i < 30; i++) g.fillRect(w * 0.28, h * (0.27 + i * 0.018), w * (0.3 + rnd() * 0.15), 6);
-  g.fillStyle = '#2f5d4a'; // 집게: 종이 윗변에 걸쳐 밖으로 튀어나온다
-  g.fillRect(w * 0.6, h * 0.14, w * 0.18, h * 0.08);
-  g.fillStyle = '#c9c9c9';
-  g.beginPath(); g.arc(w * 0.69, h * 0.12, w * 0.04, 0, 7); g.fill();
-}
+const W = 1440, H = 1920, PAPER = WOOD_PAPER, drawScene = drawWoodScene;
 
 async function detect(page: Page) {
   await page.goto(`${DEV}/lab.html`);
@@ -83,7 +58,7 @@ test('webkit: 세로 카메라에서 실시간 초록 사각형이 뜨고 상태
     await page.goto(DEV);
     await expect(page.locator('.detect-status')).toContainText('인식', { timeout: 20_000 });
     await expect(page.locator('.live-quad polygon')).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('.detect-status')).toHaveText('인식 중');
+    await expect(page.locator('.detect-status')).toHaveText('인식 중(AI)');
     await expect(page.locator('.live-quad')).toHaveAttribute('viewBox', `0 0 ${W} ${H}`);
     await expect(page.locator('.app-version')).toHaveText(/^v\w+/);
   } finally { await b.close(); }
@@ -92,7 +67,7 @@ test('webkit: 세로 카메라에서 실시간 초록 사각형이 뜨고 상태
 test('Worker가 안 뜨면 화면 스레드에서 인식하고 그렇다고 표시한다', async ({ page }) => {
   await page.route('**/src/scan/worker.ts*', (r) => r.abort());
   await page.goto(DEV);
-  await expect(page.locator('.detect-status')).toHaveText('인식 중(화면 스레드)', { timeout: 30_000 });
+  await expect(page.locator('.detect-status')).toContainText('(화면 스레드)', { timeout: 30_000 });
   await page.getByRole('button', { name: '촬영' }).click();
   await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
 });

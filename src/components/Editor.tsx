@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Point, Quad, Split } from '../scan/detect';
 import { FILTERS, type Filter } from '../scan/enhance';
+import { WARN_TEXT, type Warn } from '../scan/quality';
 
 type Props = {
   image: { blob: Blob; width: number; height: number }; // 촬영 원본
@@ -10,6 +11,8 @@ type Props = {
   split?: Split | null;
   /** 휜 페이지 펴기 켜기/끄기. undefined면 스위치를 숨긴다 */
   dewarp?: boolean;
+  /** 셔터 사진 품질 경고: 위에 배너 + 다시 찍기 */
+  warn?: Warn | null;
   cancelLabel: string;
   onCancel: () => void;
   onConfirm: (quad: Quad, filter: Filter, book: { split: Split | null; dewarp: boolean }) => Promise<void>;
@@ -19,7 +22,7 @@ const HANDLE_PX = 12; // 화면에서 보이는 모서리 점 반지름
 const LOUPE_PX = 120;
 
 /** 찍은 사진 위에서 네 모서리를 손으로 끌어 맞추고 필터를 고른다. */
-export function Editor({ image, quad: initial, filter: initialFilter, split: initialSplit, dewarp: initialDewarp, cancelLabel, onCancel, onConfirm }: Props) {
+export function Editor({ image, quad: initial, filter: initialFilter, split: initialSplit, dewarp: initialDewarp, warn, cancelLabel, onCancel, onConfirm }: Props) {
   const [quad, setQuad] = useState<Quad>(initial);
   const [split, setSplit] = useState<Split | null>(initialSplit ?? null);
   const [splitOn, setSplitOn] = useState(!!initialSplit);
@@ -105,6 +108,12 @@ export function Editor({ image, quad: initial, filter: initialFilter, split: ini
         <span className="header-title">모서리 맞추기</span>
         <button className="text-btn primary" onClick={confirm} disabled={busy}>확인</button>
       </header>
+      {warn && (
+        <div className="warn-banner" role="alert">
+          <span>{warn === 'blur' ? '흔들렸어요' : '빛 반사가 있어요'}<small>{warn === 'blur' ? '글자가 흐릴 수 있어요' : WARN_TEXT.glare.split(', ')[1]}</small></span>
+          <button onClick={onCancel} disabled={busy}>다시 찍기</button>
+        </div>
+      )}
       <div className="editor-stage">
         <svg
           ref={svgRef}

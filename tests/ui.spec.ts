@@ -98,6 +98,29 @@ test('보관함: 검색, 길게 눌러 고르기, 빈 화면', async ({ page }) 
   await expect(lib.locator('.doc-empty')).toContainText('아직 스캔이 없어요');
 });
 
+test('흔들린 사진: 모서리 맞추기 화면 위 배너로 알리고, 다시 찍기로 닫는다', async ({ page }) => {
+  // 카메라 대신 흐리게 그린 문서 사진을 비춘다
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const img = new Image();
+      img.src = '/tests/fixtures/document.jpg';
+      await img.decode();
+      const c = document.createElement('canvas'); c.width = 1512; c.height = 2016;
+      const g = c.getContext('2d')!;
+      const draw = () => { g.filter = 'blur(8px)'; g.drawImage(img, 0, 0, c.width, c.height); };
+      draw(); setInterval(draw, 100);
+      return c.captureStream(10);
+    };
+  });
+  await page.goto(DEV);
+  await page.getByRole('button', { name: '촬영' }).click();
+  const editor = page.getByRole('dialog', { name: '모서리 맞추기' });
+  await expect(editor.getByRole('alert')).toContainText('흔들렸어요', { timeout: 20_000 });
+  await editor.getByRole('alert').getByRole('button', { name: '다시 찍기' }).click();
+  await expect(editor).toHaveCount(0);
+  await expectPages(page, 0);
+});
+
 // 화면 기록: SCREENS=1 npx playwright test tests/ui.spec.ts -g 스크린샷
 test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   test.skip(!process.env.SCREENS, 'SCREENS=1일 때만');

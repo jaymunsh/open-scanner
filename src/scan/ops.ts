@@ -1,11 +1,34 @@
 // 무거운 이미지 처리는 전부 여기서(보통 Worker 안에서 돈다): 실시간 인식, 겹쳐 찍기, 원근 보정, 필터, JPEG 인코딩.
 // 화면 스레드는 프레임을 넘기고 결과만 받는다.
+import { aiDetect, aiRefineLimit, loadAI } from './ai';
 import { DETECT_SIZE, deskew, detectQuad, findSplit, refineQuad, warpQuad, type Quad, type Split } from './detect';
 import { dewarp, lineDeviation } from './dewarp';
 import { applyFilter, type Filter } from './enhance';
 import { loadOpenCV, type CV } from './opencv';
+import { GLARE_MIN, inspect, SHARP_MIN, type Warn } from './quality';
 
 let cv: CV;
+
+/** 모서리를 찾은 방식: AI 모델(DocAligner) 또는 지금까지의 OpenCV 윤곽 방식 */
+export type Engine = 'ai' | 'opencv';
+/** 실시간 AI 인식이 이보다 오래 걸리면(최근 5번 중앙값) 느린 기기로 보고 실시간은 OpenCV로 바꾼다. 셔터·불러오기는 계속 AI. */
+const SLOW_MS = 150;
+const ai = { ok: false, slow: false, note: 'AI 불러오는 중' as string | null, times: [] as number[] };
+
+/** AI로 먼저 찾고, 못 찾거나 AI를 쓸 수 없으면 OpenCV 방식으로. */
+async function detect(m: CV, book: boolean, live: boolean): Promise<{ quad: Quad | null; engine: Engine }> {
+  if (!live || (ai.ok && !ai.slow)) {
+    const t = performance.now();
+    const r = await aiDetect(cv, m).catch(() => null);
+    if (live) {
+      ai.times = [...ai.times.slice(-4), performance.now() - t];
+      const med = [...ai.times].sort((a, b) => a - b)[ai.times.length >> 1];
+      if (ai.times.length >= 5 && med > SLOW_MS) { ai.slow = true; ai.note = `느린 기기(AI ${Math.round(med)}ms): OpenCV로 인식`; }
+    }
+    if (r) return { quad: r.quad, engine: 'ai' };
+  }
+  return { quad: detectQuad(cv, m, book), engine: 'opencv' };
+}
 
 function bitmapToMat(b: ImageBitmap): CV {
   const c = new OffscreenCanvas(b.width, b.height);
@@ -33,20 +56,26 @@ async function encode(m: CV, quality: number, maxSide = 0): Promise<Blob> {
   }
 }
 
-/** 원본 해상도 Mat에서 문서(책이면 펼친 두 쪽 전체)를 찾아 원본 좌표로 돌려준다. */
-function find(m: CV, book: boolean): { quad: Quad | null; split: Split | null } {
+/** 원본 해상도 Mat에서 문서(책이면 펼친 두 쪽 전체)를 찾아 원본 좌표로 돌려준다. 모서리는 원본에서 RANSAC으로 다듬는다. */
+async function find(m: CV, book: boolean): Promise<{ quad: Quad | null; split: Split | null; engine: Engine }> {
   const k = DETECT_SIZE / Math.min(m.cols, m.rows);
   const small = new cv.Mat();
   try {
     cv.resize(m, small, new cv.Size(0, 0), k, k, cv.INTER_AREA);
-    const q = detectQuad(cv, small, book);
+    const { quad: q, engine } = await detect(small, book, false);
     const coarse = q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
-    // 문서는 변을 직선으로 다시 맞춘다. 책은 변이 휘어 있어 거친 사각형 그대로 쓴다.
-    const quad = coarse && !book ? refineQuad(cv, m, coarse) : coarse;
-    return { quad, split: book && quad ? findSplit(cv, m, quad) : null };
+    const quad = coarse && refineQuad(cv, m, coarse, book, engine === 'ai' ? aiRefineLimit(m.cols, m.rows) : Infinity);
+    return { quad, split: book && quad ? findSplit(cv, m, quad) : null, engine };
   } finally {
     small.delete();
   }
+}
+
+/** 셔터 사진 검사: 흔들림이 반사보다 먼저 */
+function warnOf(m: CV, quad: Quad | null): Warn | null {
+  if (!quad) return null;
+  const { sharp, glare } = inspect(cv, m, quad, 1200);
+  return sharp < SHARP_MIN ? 'blur' : glare >= GLARE_MIN ? 'glare' : null;
 }
 
 /**
@@ -94,17 +123,27 @@ function stack(frames: CV[]): { mat: CV; used: number } {
 
 const ops = {
   ready: async () => true,
-  /** 실시간 인식: 작게 줄인 프레임 */
+  /** 실시간 AI 상태: 쓰는 중이면 null, 아니면 이유(불러오는 중·실패·느린 기기) */
+  aiNote: async () => ai.note,
+  /**
+   * 실시간 인식: 작게 줄인 프레임. sharp는 선명도(0~1, 같은 장면에서 비교용), glare는 문서 안 빛 반사.
+   */
   live: async (img: ImageData, book: boolean) => {
     const m = cv.matFromImageData(img);
-    try { return detectQuad(cv, m, book); } finally { m.delete(); }
+    try {
+      const engine: Engine = ai.ok && !ai.slow ? 'ai' : 'opencv'; // 지금 실시간에 쓰는 방식 (AI가 못 찾은 프레임은 OpenCV로도 찾아 본다)
+      const { quad } = await detect(m, book, true);
+      const q = quad && inspect(cv, m, quad, DETECT_SIZE);
+      return { quad, engine, sharp: q ? q.sharp : 0, glare: !!q && q.glare >= GLARE_MIN };
+    } finally { m.delete(); }
   },
   /** 셔터: 프레임 1장(또는 겹쳐 찍기 여러 장) → 원본 JPEG + 찾은 사각형 */
   capture: async (frames: ImageBitmap[], book: boolean) => {
     const mats = frames.map(bitmapToMat);
     const { mat, used } = mats.length > 1 ? stack(mats) : { mat: mats[0], used: 1 };
     try {
-      return { original: await encode(mat, 0.92), width: mat.cols, height: mat.rows, ...find(mat, book), used, total: mats.length };
+      const found = await find(mat, book);
+      return { original: await encode(mat, 0.92), width: mat.cols, height: mat.rows, ...found, warn: warnOf(mat, found.quad), used, total: mats.length };
     } finally {
       new Set([mat, ...mats]).forEach((m) => m.delete());
     }
@@ -112,7 +151,7 @@ const ops = {
   /** 불러온 사진: 크기와 찾은 사각형 */
   find: async (blob: Blob, book: boolean) => {
     const m = await decode(blob);
-    try { return { width: m.cols, height: m.rows, ...find(m, book) }; } finally { m.delete(); }
+    try { return { width: m.cols, height: m.rows, ...(await find(m, book)) }; } finally { m.delete(); }
   },
   /** PC로 보내기 연결: 카메라 프레임에서 QR 글자를 읽는다. 없으면 빈 문자열 */
   qr: async (img: ImageData) => {
@@ -159,6 +198,9 @@ export type Ops = typeof ops;
 
 /** OpenCV를 (처음 한 번) 불러온 뒤 작업을 실행한다. Worker와, Worker가 안 될 때 화면 스레드가 같이 쓴다. */
 export async function run(op: keyof Ops, args: unknown[]): Promise<unknown> {
-  cv ??= await loadOpenCV();
+  if (!cv) {
+    cv = await loadOpenCV();
+    loadAI().then(() => { ai.ok = true; ai.note = null; }, (e: Error) => { ai.note = `AI 대신 OpenCV(${e.message})`; });
+  }
   return (ops[op] as (...a: unknown[]) => Promise<unknown>)(...args);
 }

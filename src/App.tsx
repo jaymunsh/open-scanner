@@ -7,10 +7,11 @@ import { Library } from './components/Library';
 import { Onboarding, useOnboarding } from './components/Onboarding';
 import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
-import { defaultQuad, splitQuad, tooTilted, type Point, type Quad, type Split } from './scan/detect';
+import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
 import { FILTERS, type Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
-import { useLiveQuad, type DetectStatus } from './scan/useLiveQuad';
+import type { Warn } from './scan/quality';
+import { detectText, useLiveQuad } from './scan/useLiveQuad';
 import { makePdf } from './pdf';
 import { addPage, clearPages, deletePage, getPage, listPages, putDoc, type Doc, type Page } from './store';
 import { rotateJpeg } from './utils/image';
@@ -23,6 +24,7 @@ type Thumb = { id: string; url: string; warn?: boolean };
 type Editing = {
   original: Blob; width: number; height: number; quad: Quad; filter: Filter;
   id?: string; createdAt?: number; fromFile?: boolean; rotate?: number;
+  warn?: Warn | null; // 셔터 사진이 흔들렸거나 빛 반사가 있음 → 모서리 맞추기 화면 위에 배너
   split?: Split | null; // 책: 두 쪽 나누는 선
   dewarp?: boolean; // 책: 휜 페이지 펴기 (undefined면 스위치 숨김)
 };
@@ -69,10 +71,6 @@ const AUTO_HINT: Record<AutoState, string> = {
   waiting: '찍었어요 · 다음 장으로 넘겨 주세요',
 };
 
-/** 인식 상태: 정상일 때는 점 하나만 보이고 글자는 화면 읽기용으로만 둔다 */
-const DETECT_TEXT = (s: DetectStatus) =>
-  s.kind === 'loading' ? '인식 준비 중' : s.kind === 'running' ? (s.main ? '인식 중(화면 스레드)' : '인식 중') : '';
-
 /** 파일 이름으로 못 쓰는 글자를 뺀다 */
 const cleanName = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.pdf$/i, '');
 
@@ -92,7 +90,7 @@ export default function App() {
   const [book, setBook] = useSetting('os-book', false);
   const [onboarding, finishOnboarding] = useOnboarding();
   const overlay = !!(editing || viewing || importing || pdf || library || onboarding);
-  const { quad: liveQuad, motion, status: detect, retry: retryDetect } = useLiveQuad(videoRef, ready && !overlay, book);
+  const { quad: liveQuad, motion, status: detect, retry: retryDetect, hint: liveHint } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -163,7 +161,8 @@ export default function App() {
   const shoot = () => exclusive(async () => {
     if (!ready) return;
     const r = await capture();
-    setEditing(editingFor(r, r.original, false));
+    // 흔들림·빛 반사는 모서리 맞추기 화면 위 배너로 알리고, 다시 찍을지는 사용자가 고른다
+    setEditing({ ...editingFor(r, r.original, false), warn: r.warn });
   }, '촬영하지 못했습니다.');
 
   /** 찾은 결과로 모서리 맞추기 상태를 만든다. 책 모드면 나누는 선과 펴기를 켠다. */
@@ -182,12 +181,18 @@ export default function App() {
   }
 
   // 자동 촬영은 모서리 확인 없이 바로 보정해 추가한다. 어긋나면 검토 화면에서 고친다.
-  const autoShoot = () => exclusive(async () => {
-    if (!ready || overlay) return;
-    const r = await capture();
-    if (!r.quad) { setMessage('문서를 놓쳤어요. 다시 비춰 주세요.'); return; }
-    await saveAuto(r.original, r.quad, r.split);
-  }, '자동 촬영하지 못했습니다.');
+  // 흔들렸으면 저장하지 않고 false: 다시 멈추면 찍는다.
+  const autoShoot = async () => {
+    let ok = true;
+    await exclusive(async () => {
+      if (!ready || overlay) return;
+      const r = await capture();
+      if (!r.quad) { setMessage('문서를 놓쳤어요. 다시 비춰 주세요.'); return; }
+      if (r.warn === 'blur') { ok = false; setMessage('흔들렸어요 · 다시 찍을게요'); return; }
+      await saveAuto(r.original, r.quad, r.split);
+    }, '자동 촬영하지 못했습니다.');
+    return ok;
+  };
   const autoState = useAutoCapture(liveQuad, size, auto && ready && !overlay, motion, autoShoot);
 
   async function editFile(f: File) {
@@ -396,10 +401,13 @@ export default function App() {
     if (j >= 0 && j < thumbs.length) open(j);
   }
 
-  const tilted = !!liveQuad && !book && tooTilted(liveQuad);
+  // 안내 한 줄: 자동 촬영 상태, 그 위에 빛 반사·비스듬함(엔진의 hint)
   const hint = !ready || overlay ? null
-    : auto ? { cls: 'auto-hint', text: busy ? '처리 중…' : tilted && autoState !== 'waiting' ? '조금 더 위에서 비춰 주세요' : AUTO_HINT[autoState] }
-      : tilted ? { cls: 'tilt-hint', text: '조금 더 위에서 비춰 주세요' } : null;
+    : auto ? { cls: 'auto-hint', text: busy ? '처리 중…' : liveHint && autoState !== 'waiting' ? liveHint : AUTO_HINT[autoState] }
+      : liveHint ? { cls: 'tilt-hint', text: liveHint } : null;
+  const status = detectText(detect);
+  // 인식 상태 글자는 준비 중이거나 AI 대신 OpenCV로 돌 때만 보인다. 평소엔 점 하나
+  const statusShown = detect.kind === 'loading' || (detect.kind === 'running' && detect.engine !== 'ai' && !!detect.aiNote);
   const top = thumbs.slice(-3);
 
   return (
@@ -452,8 +460,8 @@ export default function App() {
         {ready && !overlay && (
           detect.kind === 'error'
             ? <button className="detect-status error" onClick={retryDetect} title="눌러서 다시 시도">인식 실패: {detect.reason}</button>
-            : <span className={`detect-status ${detect.kind}`} title={DETECT_TEXT(detect)}>
-                <i aria-hidden="true" /><span className={detect.kind === 'loading' ? '' : 'sr-only'}>{DETECT_TEXT(detect)}</span>
+            : <span className={`detect-status ${detect.kind}`} title={status}>
+                <i aria-hidden="true" /><span className={statusShown ? '' : 'sr-only'}>{status}</span>
               </span>
         )}
         <span className="app-version">v{__APP_VERSION__}</span>
@@ -601,6 +609,7 @@ export default function App() {
           filter={editing.filter}
           split={editing.split}
           dewarp={editing.dewarp}
+          warn={editing.warn}
           cancelLabel={editing.id ? '취소' : editing.fromFile ? (queue.length ? '건너뛰기' : '취소') : '다시 찍기'}
           onCancel={() => nextEdit(editing)}
           onConfirm={confirmEdit}
