@@ -11,7 +11,7 @@ const version = (() => {
   try {
     const hash = execSync('git rev-parse --short HEAD').toString().trim();
     return execSync('git status --porcelain --untracked-files=no').toString().trim() ? `${hash}+` : hash;
-  } catch { return 'dev'; }
+  } catch { return process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? 'dev'; } // Vercel 빌드에는 .git이 없다
 })();
 
 export default defineConfig({
