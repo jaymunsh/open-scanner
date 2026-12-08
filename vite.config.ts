@@ -8,6 +8,7 @@ const allowedHosts = ['.trycloudflare.com'];
 export default defineConfig({
   server: { allowedHosts },
   preview: { allowedHosts },
+  worker: { format: 'es' },
   build: {
     rollupOptions: { input: { main: 'index.html', lab: 'lab.html' } },
   },

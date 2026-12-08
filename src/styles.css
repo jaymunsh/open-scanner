@@ -44,6 +44,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .logo { font-weight: 800; font-size: 20px; letter-spacing: -.5px; }
 .header-info { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pill { flex: none; min-height: 32px; padding: 0 12px; border-radius: 16px; background: #232326; color: #bbb; font-size: 13px; }
+.pill[aria-pressed="true"] { background: var(--accent); color: #062b14; font-weight: 650; }
+@media (max-width: 360px) { .logo { font-size: 17px; } .pill { padding: 0 9px; } }
 
 .viewer { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
 .viewer video { width: 100%; height: 100%; object-fit: contain; display: block; }
@@ -58,7 +61,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .dock { flex: none; display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; padding: 6px 20px 10px; }
 .dock-btn { justify-self: start; min-width: 56px; min-height: 44px; display: flex; flex-direction: column; align-items: center; gap: 2px; color: #bbb; font-size: 10px; padding: 4px 8px; }
-.dock-count { justify-self: end; font-size: 13px; color: var(--muted); }
+.save { justify-self: end; min-width: 76px; min-height: 44px; padding: 4px 12px; border-radius: 22px; background: var(--accent); color: #062b14; font-weight: 650; font-size: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
+.save small { font-size: 10px; font-weight: 500; }
+.auto-hint { position: absolute; top: 12px; padding: 6px 12px; border-radius: 14px; background: rgba(0,0,0,.7); font-size: 13px; }
 .shutter { width: 68px; height: 68px; border-radius: 50%; border: 4px solid #fff; position: relative; }
 .shutter::after { content: ''; position: absolute; inset: 5px; border-radius: 50%; background: #fff; }
 .shutter:active::after { background: #ccc; }
@@ -66,7 +71,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .page-view, .editor { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; flex-direction: column; padding-top: var(--header-height); padding-bottom: env(safe-area-inset-bottom); }
 .editor { z-index: 40; }
 .page-view img { flex: 1; min-height: 0; width: 100%; object-fit: contain; padding: 12px; }
-.page-tools { flex: none; display: flex; justify-content: center; padding: 8px; }
+.page-tools { flex: none; display: flex; justify-content: space-between; padding: 8px; }
 .header-title { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
 .text-btn { min-height: 44px; padding: 0 8px; font-size: 15px; }
 .text-btn.danger { color: #ff6b6b; }
@@ -75,7 +80,20 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 문서 사각형: 초록 반투명 */
 .quad { fill: rgba(46, 204, 113, .25); stroke: var(--accent); stroke-linejoin: round; }
 .live-quad { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.live-quad .quad { stroke-width: 3px; vector-effect: non-scaling-stroke; transition: none; }
+.live-quad .quad { stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.live-quad .quad.holding { fill: rgba(46, 204, 113, .4); }
+.live-quad .quad.waiting { fill: rgba(46, 204, 113, .1); stroke-dasharray: 8 6; }
+
+.sheet-back { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; justify-content: center; }
+.sheet { width: 100%; max-width: 480px; background: var(--panel); border-radius: 18px 18px 0 0; padding: 20px 16px max(16px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; }
+.sheet h2 { font-size: 18px; margin-bottom: 2px; }
+.sheet p { color: var(--muted); font-size: 13px; margin-bottom: 6px; word-break: break-all; }
+.sheet-btn { min-height: 52px; padding: 10px 16px; border-radius: 12px; background: #2a2a2e; font-size: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+.sheet-btn small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.sheet-btn.primary { background: var(--accent); color: #062b14; font-weight: 650; }
+.sheet-btn.primary small { color: #0b4a24; font-weight: 400; }
+.sheet-btn.danger { color: #ff6b6b; }
+.sheet-btn.plain { background: none; align-items: center; color: var(--muted); }
 
 .editor-stage { position: relative; flex: 1; min-height: 0; padding: 16px; }
 .editor-stage svg { width: 100%; height: 100%; display: block; touch-action: none; overflow: visible; }

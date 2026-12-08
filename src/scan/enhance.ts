@@ -29,29 +29,29 @@ function flatten(cv: CV, rgb: CV) {
   }
 }
 
-/** 원근 보정된 페이지에 필터를 적용해 새 canvas로 돌려준다. */
-export function applyFilter(cv: CV, page: HTMLCanvasElement, filter: Filter): HTMLCanvasElement {
-  if (filter === 'original') return page;
-  const src = cv.imread(page);
+/** 원근 보정된 페이지(RGBA Mat)에 필터를 적용한 새 RGBA Mat을 돌려준다. 호출한 쪽이 delete한다. */
+export function applyFilter(cv: CV, page: CV, filter: Filter): CV {
+  const out = new cv.Mat();
+  if (filter === 'original') { page.copyTo(out); return out; }
   const rgb = new cv.Mat();
   const blur = new cv.Mat();
   try {
-    cv.cvtColor(src, rgb, cv.COLOR_RGBA2RGB);
+    cv.cvtColor(page, rgb, cv.COLOR_RGBA2RGB);
     flatten(cv, rgb);
     if (filter === 'bw') {
       cv.cvtColor(rgb, rgb, cv.COLOR_RGB2GRAY);
       cv.threshold(rgb, rgb, 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU);
+      cv.cvtColor(rgb, out, cv.COLOR_GRAY2RGBA);
     } else {
       cv.GaussianBlur(rgb, rgb, new cv.Size(3, 3), 0); // 가벼운 노이즈 제거
       // 언샤프 마스크: 원본 + (원본 - 흐린 것) × 0.8
       const sigma = Math.max(1.5, Math.max(rgb.cols, rgb.rows) / 1500);
       cv.GaussianBlur(rgb, blur, new cv.Size(0, 0), sigma);
       cv.addWeighted(rgb, 1.8, blur, -0.8, 0, rgb);
+      cv.cvtColor(rgb, out, cv.COLOR_RGB2RGBA);
     }
-    const out = document.createElement('canvas');
-    cv.imshow(out, rgb);
     return out;
   } finally {
-    [src, rgb, blur].forEach((m) => m.delete());
+    [rgb, blur].forEach((m) => m.delete());
   }
 }

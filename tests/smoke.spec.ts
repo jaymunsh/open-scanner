@@ -1,31 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
-
-const DEV = 'http://127.0.0.1:5195';
-const PREVIEW = 'http://127.0.0.1:5196';
-const fixture = 'tests/fixtures/document.jpg'; // 카메라로 찍은 듯한 A4, 왼쪽에 그림자
-const A4 = 210 / 297;
-
-/** 페이지 보기 이미지의 크기와, 왼쪽(그림자)·오른쪽 여백 밝기 */
-async function inspectPage(page: Page) {
-  return page.locator('.page-view img').evaluate(async (img: HTMLImageElement) => {
-    await img.decode();
-    const c = document.createElement('canvas');
-    c.width = img.naturalWidth; c.height = img.naturalHeight;
-    const g = c.getContext('2d')!;
-    g.drawImage(img, 0, 0);
-    const mean = (fx: number) => {
-      const d = g.getImageData(Math.round(c.width * fx), Math.round(c.height * 0.5), Math.round(c.width * 0.03), 40).data;
-      let s = 0;
-      for (let i = 0; i < d.length; i += 4) s += (d[i] + d[i + 1] + d[i + 2]) / 3;
-      return s / (d.length / 4);
-    };
-    // 글줄이 있는 가운데에서 거의 검정이거나 거의 흰색인 픽셀 비율 (흑백이면 1에 가깝다)
-    const d = g.getImageData(Math.round(c.width * 0.3), Math.round(c.height * 0.4), 100, 100).data;
-    let pure = 0;
-    for (let i = 0; i < d.length; i += 4) if (d[i] < 30 || d[i] > 225) pure++;
-    return { w: c.width, h: c.height, left: mean(0.02), right: mean(0.95), pure: pure / (d.length / 4) };
-  });
-}
+import { expect, test } from '@playwright/test';
+import { A4, DEV, fixture, inspectPage, PREVIEW } from './helpers';
+import { readFileSync } from 'node:fs';
+import { PDFDocument } from 'pdf-lib';
 
 test('촬영 → 모서리 맞추기 → 썸네일, 새로고침 후에도 남고 삭제된다', async ({ page }) => {
   await page.goto(DEV);
@@ -107,12 +83,104 @@ test('실험 페이지: OpenCV가 샘플 문서의 네 모서리를 찾는다', 
   expect(Math.abs(w / h - A4)).toBeLessThan(0.02);
 });
 
-test('빌드본: 서비스 워커 설치 후 오프라인에서도 열린다', async ({ page, context }) => {
+test('빌드본: 한 번 쓴 뒤에는 오프라인에서도 열리고 문서를 찾는다', async ({ page, context }) => {
   await page.goto(PREVIEW);
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload(); // 서비스 워커가 페이지를 제어하게
+  // 처음 한 번 OpenCV를 받아 캐시
+  await page.locator('input[type=file]').setInputFiles(fixture);
+  await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.logo')).toHaveText('Open Scanner');
+  await page.locator('input[type=file]').setInputFiles(fixture);
+  await expect(page.getByRole('dialog', { name: '모서리 맞추기' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(page.locator('.thumb')).toHaveCount(1);
   await context.setOffline(false);
+});
+
+test('PDF: 페이지 순서를 바꾸고, 사진 비율 그대로 PDF로 저장한다', async ({ page }) => {
+  await page.goto(DEV);
+  // 1쪽: 카메라(16:9 가상 화면, 사각형 없음 → 거의 전체), 2쪽: A4 문서 사진
+  await page.getByRole('button', { name: '촬영' }).click();
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(page.locator('.thumb')).toHaveCount(1);
+  await page.locator('input[type=file]').setInputFiles(fixture);
+  await page.getByRole('button', { name: '확인' }).click();
+  const thumbs = page.locator('.thumb');
+  await expect(thumbs).toHaveCount(2);
+
+  // 순서 바꾸기: 1쪽을 뒤로 → 새로고침해도 A4 문서가 1쪽
+  await thumbs.first().click();
+  await page.getByRole('button', { name: '뒤로 옮기기' }).click();
+  await expect(page.locator('.header-title')).toHaveText('2 / 2');
+  await page.reload();
+  await thumbs.first().click();
+  const first = await inspectPage(page);
+  expect(Math.abs(first.w / first.h - A4)).toBeLessThan(0.02);
+  await page.getByRole('button', { name: '닫기' }).click();
+
+  await page.getByRole('button', { name: /PDF 저장/ }).click();
+  await expect(page.getByRole('dialog', { name: 'PDF 준비됨' })).toContainText('2쪽');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '기기에 저장' }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^scan-\d{8}-\d{6}\.pdf$/);
+  const pdf = await PDFDocument.load(readFileSync(await download.path()));
+  const sizes = pdf.getPages().map((p) => p.getSize());
+  console.log('PDF 페이지 크기(pt)', sizes);
+  expect(sizes).toHaveLength(2);
+  expect(Math.round(sizes[0].height)).toBe(842); // A4 긴 변
+  expect(Math.abs(sizes[0].width - 595)).toBeLessThan(15); // A4 짧은 변
+  expect(sizes[1].width).toBeGreaterThan(sizes[1].height); // 가로 사진은 가로 페이지
+
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: '모두 지우고 새로 시작' }).click();
+  await expect(thumbs).toHaveCount(0);
+});
+
+test('여러 장 불러오기: 한 장씩 확인 또는 자동 보정을 고른다', async ({ page }) => {
+  await page.goto(DEV);
+  const input = page.locator('input[type=file]');
+  await input.setInputFiles([fixture, fixture]);
+  await page.getByRole('button', { name: /한 장씩 모서리 확인/ }).click();
+  await expect(page.getByRole('button', { name: '건너뛰기' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(page.getByRole('button', { name: '취소' })).toBeVisible(); // 마지막 장
+  await page.getByRole('button', { name: '확인' }).click();
+  await expect(page.locator('.thumb')).toHaveCount(2);
+
+  await input.setInputFiles([fixture, fixture]);
+  await expect(page.getByRole('dialog', { name: '여러 장 불러오기' })).toContainText('목록에서');
+  await page.getByRole('button', { name: /자동으로 보정/ }).click();
+  await expect(page.locator('.thumb')).toHaveCount(4, { timeout: 20_000 });
+});
+
+test('겹쳐 찍기 정렬: 조금 밀리거나 돈 프레임은 쓰고, 전혀 다른 프레임은 버린다', async ({ page }) => {
+  await page.goto(`${DEV}/lab.html`);
+  const r = await page.evaluate(async () => {
+    const path = '/src/scan/client.ts'; // 브라우저에서 Vite 개발 서버가 내준다
+    const { scan } = await import(/* @vite-ignore */ path) as typeof import('../src/scan/client');
+    const img = new Image();
+    img.src = '/tests/fixtures/document.jpg';
+    await img.decode();
+    type G = OffscreenCanvasRenderingContext2D;
+    const frame = (draw: (g: G) => void) => {
+      const c = new OffscreenCanvas(1512, 2016);
+      const g = c.getContext('2d')!;
+      draw(g);
+      return createImageBitmap(c);
+    };
+    const base = (g: G) => g.drawImage(img, 0, 0, 1512, 2016);
+    const frames = await Promise.all([
+      frame(base),
+      frame((g) => { g.translate(9, -6); base(g); }),
+      frame((g) => { g.translate(756, 1008); g.rotate(0.006); g.translate(-756, -1008); base(g); }),
+      frame((g) => { g.fillStyle = '#888'; g.fillRect(0, 0, 1512, 2016); g.fillStyle = '#000'; g.fillRect(200, 300, 400, 900); }),
+    ]);
+    return scan.capture(frames);
+  });
+  console.log('겹쳐 찍기', { used: r.used, total: r.total, quad: !!r.quad });
+  expect(r.total).toBe(4);
+  expect(r.used).toBe(3);
+  expect(r.quad).not.toBeNull();
 });

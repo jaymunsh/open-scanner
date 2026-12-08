@@ -8,11 +8,10 @@ export type Quad = [Point, Point, Point, Point];
 export const DETECT_SIZE = 320;
 
 /**
- * 가장 큰 볼록 사각형 윤곽선을 문서로 본다. 좌표는 입력 canvas 기준.
- * 못 찾으면 null.
+ * 가장 큰 볼록 사각형 윤곽선을 문서로 본다. 좌표는 입력 이미지 기준.
+ * 못 찾으면 null. 입력은 작게 줄인 RGBA Mat (Worker에서도 돌도록 canvas를 쓰지 않는다).
  */
-export function detectQuad(cv: CV, src: HTMLCanvasElement): Quad | null {
-  const img = cv.imread(src);
+export function detectQuad(cv: CV, img: CV): Quad | null {
   const gray = new cv.Mat();
   const edges = new cv.Mat();
   const contours = new cv.MatVector();
@@ -24,7 +23,7 @@ export function detectQuad(cv: CV, src: HTMLCanvasElement): Quad | null {
     cv.Canny(gray, edges, 50, 150);
     cv.dilate(edges, edges, kernel);
     cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-    const minArea = src.width * src.height * 0.15;
+    const minArea = img.cols * img.rows * 0.15;
     let best: Quad | null = null;
     let bestArea = minArea;
     for (let i = 0; i < contours.size(); i++) {
@@ -44,7 +43,7 @@ export function detectQuad(cv: CV, src: HTMLCanvasElement): Quad | null {
     }
     return best;
   } finally {
-    [img, gray, edges, contours, hierarchy, kernel].forEach((m) => m.delete());
+    [gray, edges, contours, hierarchy, kernel].forEach((m) => m.delete());
   }
 }
 
@@ -95,21 +94,18 @@ export function pageSize(q: Quad, imgW: number, imgH: number): { w: number; h: n
     : { w: Math.round(h0 * ratio), h: Math.round(h0) };
 }
 
-/** 원근 보정: 사각형을 반듯한 직사각형 canvas로 편다. */
-export function warpQuad(cv: CV, src: HTMLCanvasElement, q: Quad): HTMLCanvasElement {
-  const { w, h } = pageSize(q, src.width, src.height);
-  const img = cv.imread(src);
+/** 원근 보정: 사각형을 반듯한 직사각형으로 편다. 새 Mat을 돌려주므로 호출한 쪽이 delete한다. */
+export function warpQuad(cv: CV, src: CV, q: Quad): CV {
+  const { w, h } = pageSize(q, src.cols, src.rows);
   const out = new cv.Mat();
   const from = cv.matFromArray(4, 1, cv.CV_32FC2, q.flatMap((p) => [p.x, p.y]));
   const to = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w, 0, w, h, 0, h]);
   const M = cv.getPerspectiveTransform(from, to);
   try {
-    cv.warpPerspective(img, out, M, new cv.Size(w, h), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
-    const canvas = document.createElement('canvas');
-    cv.imshow(canvas, out);
-    return canvas;
+    cv.warpPerspective(src, out, M, new cv.Size(w, h), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+    return out;
   } finally {
-    [img, out, from, to, M].forEach((m) => m.delete());
+    [from, to, M].forEach((m) => m.delete());
   }
 }
 

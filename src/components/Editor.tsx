@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Point, Quad } from '../scan/detect';
 import { FILTERS, type Filter } from '../scan/enhance';
-import { toCanvas } from '../utils/image';
 
 type Props = {
-  image: HTMLCanvasElement; // 원본 해상도
+  image: { blob: Blob; width: number; height: number }; // 촬영 원본
   quad: Quad;
   filter: Filter;
   cancelLabel: string;
@@ -26,17 +25,18 @@ export function Editor({ image, quad: initial, filter: initialFilter, cancelLabe
   const [loupeRight, setLoupeRight] = useState(false);
   const svgRef = useRef<SVGSVGElement>(null);
   const loupeRef = useRef<HTMLCanvasElement>(null);
-  const display = useRef<HTMLCanvasElement | null>(null);
+  const display = useRef<HTMLImageElement | null>(null);
   const W = image.width, H = image.height;
 
-  // 화면 표시용으로 줄인 사본 (확대경도 이것을 쓴다)
+  // 원본을 그대로 보여 준다. 확대경도 같은 이미지에서 잘라 그린다.
   useEffect(() => {
-    const c = toCanvas(image, W, H, 1600);
-    display.current = c;
-    let u: string | null = null;
-    c.toBlob((b) => { if (b) setUrl((u = URL.createObjectURL(b))); }, 'image/jpeg', 0.85);
-    return () => { if (u) URL.revokeObjectURL(u); };
-  }, [image, W, H]);
+    const u = URL.createObjectURL(image.blob);
+    const img = new Image();
+    img.src = u;
+    display.current = img;
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [image.blob]);
 
   useEffect(() => {
     const svg = svgRef.current!;
@@ -56,15 +56,13 @@ export function Editor({ image, quad: initial, filter: initialFilter, cancelLabe
 
   function drawLoupe(p: Point) {
     const c = loupeRef.current, d = display.current;
-    if (!c || !d) return;
+    if (!c || !d?.complete) return;
     setLoupeRight(p.x < W / 2); // 손가락·모서리를 가리지 않게 반대쪽에 띄운다
     const g = c.getContext('2d')!;
-    const k = d.width / W;
-    const zoom = 3 * scale / k; // 화면 대비 3배
-    const half = LOUPE_PX / 2 / zoom;
+    const half = LOUPE_PX / 2 / (3 * scale); // 화면 대비 3배
     c.width = c.height = LOUPE_PX;
     g.fillStyle = '#000'; g.fillRect(0, 0, LOUPE_PX, LOUPE_PX);
-    g.drawImage(d, p.x * k - half, p.y * k - half, half * 2, half * 2, 0, 0, LOUPE_PX, LOUPE_PX);
+    g.drawImage(d, p.x - half, p.y - half, half * 2, half * 2, 0, 0, LOUPE_PX, LOUPE_PX);
     g.strokeStyle = '#2ecc71'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(LOUPE_PX / 2, 0); g.lineTo(LOUPE_PX / 2, LOUPE_PX);
     g.moveTo(0, LOUPE_PX / 2); g.lineTo(LOUPE_PX, LOUPE_PX / 2); g.stroke();

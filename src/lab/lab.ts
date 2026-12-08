@@ -1,4 +1,6 @@
 // M0 실험 페이지: iPhone에서 카메라 실제 해상도와 OpenCV.js 로드·처리 속도를 잰다.
+import { grabFrames } from '../camera/grab';
+import { scan } from '../scan/client';
 import { DETECT_SIZE, detectQuad, warpQuad, type Quad } from '../scan/detect';
 import { loadOpenCV, type CV } from '../scan/opencv';
 import { loadImageFile, toCanvas } from '../utils/image';
@@ -33,7 +35,12 @@ document.body.innerHTML = `
 <pre id="cvOut"></pre>
 <div class="stage"><canvas id="result"></canvas></div>
 
-<h2>3. 실시간 인식 미리보기</h2>
+<h2>3. 겹쳐 찍기 (Worker)</h2>
+<p>카메라 원본 프레임 4장을 Worker로 보내 정렬·평균하는 시간을 잽니다. 폰을 손에 들고 눌러 주세요.</p>
+<button id="stack">겹쳐 찍기 측정</button>
+<pre id="stackOut"></pre>
+
+<h2>4. 실시간 인식 미리보기</h2>
 <p>종이를 비추면 초록 사각형이 따라와야 합니다. 초당 처리 횟수를 표시합니다.</p>
 <button id="live">실시간 인식 켜기</button>
 <pre id="liveOut"></pre>
@@ -123,18 +130,24 @@ async function measure(source: HTMLCanvasElement, label: string) {
     const cv = await cvTimed('cvOut');
     const k = DETECT_SIZE / Math.min(source.width, source.height);
     const small = toCanvas(source, source.width, source.height, Math.round(Math.max(source.width, source.height) * k));
+    const smallMat = cv.imread(small);
     let quad: Quad | null = null;
     const N = 20;
     const t0 = performance.now();
-    for (let i = 0; i < N; i++) quad = detectQuad(cv, small);
+    for (let i = 0; i < N; i++) quad = detectQuad(cv, smallMat);
+    smallMat.delete();
     log('cvOut', `사각형 찾기 (${small.width}×${small.height}): 평균 ${((performance.now() - t0) / N).toFixed(1)}ms → ${quad ? '찾음' : '못 찾음'}`);
     const full: Quad = quad
       ? quad.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad
       : [{ x: 0, y: 0 }, { x: source.width, y: 0 }, { x: source.width, y: source.height }, { x: 0, y: source.height }];
     if (quad) log('cvOut', `모서리: ${full.map((p) => `(${Math.round(p.x)},${Math.round(p.y)})`).join(' ')}`);
+    const srcMat = cv.imread(source);
     const t1 = performance.now();
-    const flat = warpQuad(cv, source, full);
-    log('cvOut', `원근 보정 (원본 해상도 → ${flat.width}×${flat.height}): ${ms(performance.now() - t1)}`);
+    const flatMat = warpQuad(cv, srcMat, full);
+    log('cvOut', `원근 보정 (원본 해상도 → ${flatMat.cols}×${flatMat.rows}): ${ms(performance.now() - t1)}`);
+    const flat = document.createElement('canvas');
+    cv.imshow(flat, flatMat);
+    [srcMat, flatMat].forEach((m) => m.delete());
     // 결과 보기: 원본 위에 사각형 + 펴진 결과
     const view = $<HTMLCanvasElement>('result');
     const preview = toCanvas(source, source.width, source.height, 1200);
@@ -207,7 +220,9 @@ $('live').onclick = async () => {
         small.width = Math.round(w * k); small.height = Math.round(h * k);
         const t0 = performance.now();
         sg.drawImage(video, 0, 0, small.width, small.height);
-        const q = detectQuad(cv, small);
+        const m = cv.imread(small);
+        const q = detectQuad(cv, m);
+        m.delete();
         spent += performance.now() - t0; frames++;
         overlay.width = small.width; overlay.height = small.height;
         const g = overlay.getContext('2d')!;
@@ -226,8 +241,28 @@ $('live').onclick = async () => {
   }
 };
 
+$('stack').onclick = async () => {
+  $('stackOut').textContent = '';
+  try {
+    const s = await openCamera({ width: { ideal: 4032 }, height: { ideal: 3024 }, aspectRatio: { ideal: 4 / 3 } });
+    const v = (s as MediaStream & { video: HTMLVideoElement }).video;
+    await new Promise((r) => setTimeout(r, 500));
+    const t0 = performance.now();
+    await scan.ready();
+    log('stackOut', `Worker + OpenCV 준비: ${ms(performance.now() - t0)}`);
+    const t1 = performance.now();
+    const frames = await grabFrames(v, 4);
+    const t2 = performance.now();
+    const r = await scan.capture(frames);
+    s.getTracks().forEach((x) => x.stop());
+    log('stackOut', `프레임 4장 받기: ${ms(t2 - t1)}, 정렬·평균·JPEG: ${ms(performance.now() - t2)} → ${r.width}×${r.height}, 4장 중 ${r.used}장 사용`);
+  } catch (e) {
+    log('stackOut', `실패: ${(e as Error).message}`);
+  }
+};
+
 $('copy').onclick = async () => {
-  const text = ['camOut', 'cvOut', 'liveOut'].map((id) => $(id).textContent).join('\n');
+  const text = ['camOut', 'cvOut', 'stackOut', 'liveOut'].map((id) => $(id).textContent).join('\n');
   try { await navigator.clipboard.writeText(text); $('copy').textContent = '복사됨'; }
   catch { $('copy').textContent = '복사 실패 — 길게 눌러 복사하세요'; }
 };

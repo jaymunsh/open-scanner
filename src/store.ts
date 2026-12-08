@@ -4,7 +4,7 @@ import type { Filter } from './scan/enhance';
 
 export type Page = {
   id: string;
-  createdAt: number;
+  createdAt: number; // 정렬 기준. 순서 바꾸기는 이웃 페이지와 이 값을 맞바꾼다
   width: number;
   height: number;
   image: Blob; // 보정 결과 (PDF에 들어갈 것)
@@ -44,3 +44,4 @@ export async function listPages(): Promise<Page[]> {
 export const addPage = (p: Page) => run('readwrite', (s) => s.put(p));
 export const getPage = (id: string) => run('readonly', (s) => s.get(id) as IDBRequest<Page | undefined>);
 export const deletePage = (id: string) => run('readwrite', (s) => s.delete(id));
+export const clearPages = () => run('readwrite', (s) => s.clear());
