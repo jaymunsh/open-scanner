@@ -5,10 +5,11 @@ import { Editor } from './components/Editor';
 import { Library } from './components/Library';
 import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
-import { defaultQuad, splitQuad, tooTilted, type Point, type Quad, type Split } from './scan/detect';
+import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
 import type { Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
-import { useLiveQuad, type DetectStatus } from './scan/useLiveQuad';
+import { WARN_TEXT } from './scan/quality';
+import { detectText, useLiveQuad } from './scan/useLiveQuad';
 import { makePdf } from './pdf';
 import { addPage, clearPages, deletePage, getPage, listPages, putDoc, type Page } from './store';
 import { canShareFile, downloadFile, shareFile, timestampName } from './utils/share';
@@ -64,9 +65,6 @@ const AUTO_HINT: Record<AutoState, string> = {
   waiting: '찍었습니다 · 다음 장으로 바꿔 주세요',
 };
 
-const DETECT_TEXT = (s: DetectStatus) =>
-  s.kind === 'loading' ? '인식 준비 중(OpenCV 불러오는 중)' : s.kind === 'running' ? (s.main ? '인식 중(화면 스레드)' : '인식 중') : '';
-
 export default function App() {
   const { videoRef, ready, error, size, onLoaded } = useCamera();
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -80,7 +78,7 @@ export default function App() {
   const [multi, toggleMulti] = useToggle('os-multi', false);
   const [book, toggleBook] = useToggle('os-book', false);
   const overlay = !!(editing || viewing || importing || pdf || library);
-  const { quad: liveQuad, motion, status: detect, retry: retryDetect } = useLiveQuad(videoRef, ready && !overlay, book);
+  const { quad: liveQuad, motion, status: detect, retry: retryDetect, hint } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -129,6 +127,8 @@ export default function App() {
   const shoot = () => exclusive(async () => {
     if (!ready) return;
     const r = await capture();
+    // 흔들림·빛 반사: 다시 찍을지 묻는다. 확인하면 모서리 맞추기를 열지 않는다.
+    if (r.warn && confirm(r.warn === 'blur' ? WARN_TEXT.blur : `${WARN_TEXT.glare}. 다시 찍을까요?`)) return;
     setEditing(editingFor(r, r.original, false));
   }, '촬영에 실패했습니다.');
 
@@ -148,12 +148,17 @@ export default function App() {
   }
 
   // 자동 촬영은 모서리 확인 없이 바로 보정해 추가한다. 어긋나면 페이지 보기에서 고친다.
-  const autoShoot = () => exclusive(async () => {
-    if (!ready || overlay) return;
-    const r = await capture();
-    if (!r.quad) { setMessage('문서를 놓쳤습니다. 다시 맞춰 주세요.'); return; }
-    await saveAuto(r.original, r.quad, r.split);
-  }, '자동 촬영에 실패했습니다.');
+  const autoShoot = async () => {
+    let ok = true;
+    await exclusive(async () => {
+      if (!ready || overlay) return;
+      const r = await capture();
+      if (!r.quad) { setMessage('문서를 놓쳤습니다. 다시 맞춰 주세요.'); return; }
+      if (r.warn === 'blur') { ok = false; setMessage('흔들렸어요 · 다시 찍습니다'); return; } // 저장하지 않고 다시 멈추면 찍는다
+      await saveAuto(r.original, r.quad, r.split);
+    }, '자동 촬영에 실패했습니다.');
+    return ok;
+  };
   const autoState = useAutoCapture(liveQuad, size, auto && ready && !overlay, motion, autoShoot);
 
   async function editFile(f: File) {
@@ -313,14 +318,14 @@ export default function App() {
           </svg>
         )}
         {auto && ready && !overlay && <p className="auto-hint" role="status">{busy ? '처리 중…' : AUTO_HINT[autoState]}</p>}
-        {liveQuad && !book && !overlay && tooTilted(liveQuad) && <p className="tilt-hint" role="status">조금 더 위에서 비춰 주세요</p>}
+        {hint && !overlay && <p className="tilt-hint" role="status">{hint}</p>}
         {error && <p className="notice">{error}<br />아래 &lsquo;사진&rsquo;으로 이미지를 불러올 수 있습니다.</p>}
         {!error && !ready && <p className="notice">카메라를 켜는 중…</p>}
         {message && <p className="toast" role="status">{message}</p>}
         {ready && !overlay && (
           detect.kind === 'error'
             ? <button className="detect-status error" onClick={retryDetect} title="눌러서 다시 시도">인식 실패: {detect.reason}</button>
-            : <span className="detect-status">{DETECT_TEXT(detect)}</span>
+            : <span className="detect-status">{detectText(detect)}</span>
         )}
         <span className="app-version">v{__APP_VERSION__}</span>
       </main>

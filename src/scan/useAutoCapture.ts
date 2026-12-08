@@ -14,12 +14,12 @@ export function quadShift(a: Quad, b: Quad, w: number, h: number) {
 }
 
 /**
- * 자동 촬영: 문서 사각형과 화면이 1초쯤 멈추면 onFire를 부른다.
+ * 자동 촬영: 문서 사각형과 화면이 1초쯤 멈추고 흔들림이 없으면 onFire를 부른다.
  * 찍은 뒤에는 화면이 한 번 크게 바뀔 때(종이를 바꾸거나 책장을 넘김)까지 기다렸다가 다시 멈추면 찍는다.
  */
 export function useAutoCapture(
   quad: Quad | null, size: { w: number; h: number } | null, enabled: boolean,
-  motion: RefObject<Motion>, onFire: () => void,
+  motion: RefObject<Motion>, onFire: () => void | Promise<boolean | void>,
 ): AutoState {
   const [state, setState] = useState<AutoState>('off');
   const prev = useRef<Quad | null>(null);
@@ -37,12 +37,13 @@ export function useAutoCapture(
     prev.current = quad;
     if (fired.current) { setState('waiting'); return; }
     if (!quad) { setState('searching'); return; }
-    if (!last || quadShift(quad, last, size.w, size.h) > STILL || m.last > STILL_FRAME) since.current = now;
+    if (!last || quadShift(quad, last, size.w, size.h) > STILL || m.last > STILL_FRAME || m.blurry) since.current = now;
     if (now - since.current >= HOLD_MS) {
       fired.current = true;
       m.mark();
       setState('waiting');
-      fire.current();
+      // onFire가 false를 돌려주면(찍은 사진이 흔들림 등) 다시 멈추기를 기다려 찍는다
+      Promise.resolve(fire.current()).then((ok) => { if (ok === false) { fired.current = false; since.current = performance.now(); } }, () => {});
     } else {
       setState('holding');
     }

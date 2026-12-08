@@ -19,6 +19,16 @@ test('실시간 사각형이 뜨고, 자동 촬영은 한 번만 찍는다', asy
   expect(Math.abs(p.w / p.h - A4)).toBeLessThan(0.03);
 });
 
+test('실시간 인식은 AI로 하고, AI 모델을 못 받으면 OpenCV로 대신하며 이유를 보여 준다', async ({ page }) => {
+  await page.goto(DEV);
+  await expect(page.locator('.detect-status')).toHaveText('인식 중(AI)', { timeout: 30_000 });
+  await expect(page.locator('.live-quad polygon')).toBeVisible();
+  await page.route('**/models/*.onnx', (r) => r.fulfill({ status: 404, body: '' }));
+  await page.reload();
+  await expect(page.locator('.detect-status')).toContainText('AI 대신 OpenCV(AI 모델 받기 실패(HTTP 404))', { timeout: 30_000 });
+  await expect(page.locator('.live-quad polygon')).toBeVisible();
+});
+
 test('겹쳐 찍기를 켜고 찍으면 여러 장을 겹친다', async ({ page }) => {
   await page.goto(DEV);
   await page.getByRole('button', { name: '겹쳐 찍기' }).click();

@@ -95,6 +95,8 @@ test('빌드본 전체 흐름 (오프라인): 문서 + 펼친 책 → 3쪽 PDF',
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.logo')).toHaveText('Open Scanner');
+  // AI 모델과 ONNX Runtime wasm도 서비스 워커 캐시에서 (못 받으면 'AI 대신 OpenCV'로 나온다)
+  await expect(page.locator('.detect-status')).toHaveText('인식 중(AI)', { timeout: 30_000 });
   const thumbs = page.locator('.thumb');
   // 1쪽: 비스듬히 찍은 A4 문서
   await page.locator('input[type=file]').setInputFiles(fixture);

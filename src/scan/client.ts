@@ -47,6 +47,7 @@ export const scan = {
     worker?.terminate(); worker = null; main = true;
     try { return await call('ready', []); } catch (e2) { throw new Error(`${e.message} / 화면 스레드: ${(e2 as Error).message}`); }
   }),
+  aiNote: () => call('aiNote', []),
   live: (img: ImageData, book = false) => call('live', [img, book], [img.data.buffer]),
   capture: (frames: ImageBitmap[], book = false) => call('capture', [frames, book], frames),
   find: (blob: Blob, book = false) => call('find', [blob, book]),

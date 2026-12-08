@@ -12,6 +12,7 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "onnxruntime-web": "1.23.2",
     "pdf-lib": "^1.17.1",
     "peerjs": "^1.5.4",
     "qrcode": "^1.5.4",

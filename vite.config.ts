@@ -19,6 +19,8 @@ export default defineConfig({
   server: { allowedHosts },
   preview: { allowedHosts },
   worker: { format: 'es' },
+  // onnxruntime-web은 wasm을 import.meta.url 기준으로 찾으므로 미리 묶지 않는다
+  optimizeDeps: { exclude: ['onnxruntime-web'] },
   build: {
     rollupOptions: { input: { main: 'index.html', lab: 'lab.html' } },
   },
@@ -28,13 +30,13 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icons/*.png'],
       workbox: {
-        // OpenCV.js(약 10MB)는 설치 때 받지 않고, 처음 쓸 때 받아 캐시한다.
-        globIgnores: ['wasm/**', 'lab.html'],
+        // OpenCV.js(약 10MB), ONNX Runtime wasm(약 12MB), AI 모델(4.7MB)은 설치 때 받지 않고, 처음 쓸 때 받아 캐시한다.
+        globIgnores: ['wasm/**', 'models/**', '**/*.wasm', 'lab.html'],
         runtimeCaching: [
           {
-            urlPattern: /\/wasm\/.*/i,
+            urlPattern: /\/(wasm\/.*|models\/.*|assets\/.*\.wasm)$/i,
             handler: 'CacheFirst',
-            options: { cacheName: 'os-wasm', expiration: { maxEntries: 4 } },
+            options: { cacheName: 'os-wasm', expiration: { maxEntries: 8 } },
           },
         ],
       },
