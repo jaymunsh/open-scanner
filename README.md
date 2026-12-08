@@ -9,7 +9,7 @@
   설치할 것도, 가입할 것도 없습니다. 찍은 사진은 폰 밖으로 나가지 않습니다.
 </p>
 
-<p align="center"><b>배포 주소: (배포 후 추가)</b></p>
+<p align="center"><b>배포 주소: <a href="https://open-scanner.vercel.app">open-scanner.vercel.app</a></b> · PC 받기: <a href="https://open-scanner.vercel.app/receive">open-scanner.vercel.app/receive</a></p>
 
 <p align="center">
   <img src="docs/ui-screens/02-camera.png" width="200" alt="촬영 화면" />
