@@ -24,7 +24,35 @@ async function saveToDir(dir: FileSystemDirectoryHandle, name: string, blob: Blo
 
 const fmt = (b: number) => (b / 1e6).toFixed(1) + 'MB';
 
+/** 폰·태블릿에서 열었나. 터치스크린 노트북은 마우스(fine pointer)도 있어 PC로 본다. */
+export const isMobile = () =>
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+  (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches);
+
+const PC_ONLY = <>이 페이지는 <b>PC에서</b> 여세요. 폰에서는 앱의 <b>보관함 → PC로 보내기</b>를 쓰면 됩니다.</>;
+
+// 폰에서 열면 QR 대신 안내부터 보인다 (폰으로 /receive를 열어 QR만 보고 헤매는 일이 있었다)
 export default function Receive() {
+  const [pc, setPc] = useState(() => !isMobile());
+  if (pc) return <Receiver />;
+  return (
+    <div className="receive">
+      <h1>Open Scanner 받기</h1>
+      <p className="receive-mobile" role="alert">{PC_ONLY}</p>
+      <ol>
+        <li>PC 브라우저에서 <b>{location.host}/receive</b>를 엽니다</li>
+        <li>이 폰의 Open Scanner에서 <b>보관함</b>을 열고 보낼 스캔을 고른 뒤 <b>PC로 보내기</b></li>
+        <li>PC 화면의 QR을 비추거나 숫자 6자리를 입력합니다</li>
+      </ol>
+      <p className="receive-actions">
+        <a className="receive-primary" href="/">Open Scanner 앱 열기</a>
+        <button onClick={() => setPc(true)}>그래도 이 기기에서 받기</button>
+      </p>
+    </div>
+  );
+}
+
+function Receiver() {
   const [code, setCode] = useState<string | null>(null);
   const [qr, setQr] = useState('');
   const [status, setStatus] = useState('연결 준비 중…');
@@ -151,7 +179,7 @@ export default function Receive() {
         </div>
         <div>
           <ol>
-            <li>폰의 Open Scanner에서 <b>PDF 저장 → PC로 보내기</b></li>
+            <li>폰의 Open Scanner에서 <b>보관함 → PC로 보내기</b> (PDF 저장 직후에도 보낼 수 있어요)</li>
             <li>왼쪽 QR을 비추거나 아래 숫자를 입력하세요</li>
           </ol>
           <p className="receive-code" aria-label="연결 코드">{code ? `${code.slice(0, 3)} ${code.slice(3)}` : '··· ···'}</p>
@@ -172,6 +200,7 @@ export default function Receive() {
               </>
             ) : <span>받은 파일은 다운로드 폴더에 저장됩니다</span>}
           </div>
+          <p className="receive-note">{PC_ONLY} 이 페이지가 열려 있는 동안은 연결한 폰에서 몇 번이든 보낼 수 있습니다.</p>
           <p className="receive-note">이 페이지를 닫으면 연결이 끝나고, 다시 열면 새 코드가 생깁니다. 코드는 남에게 알려 주지 마세요.</p>
         </div>
       </div>

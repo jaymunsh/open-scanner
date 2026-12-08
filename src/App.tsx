@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { grabFrames } from './camera/grab';
 import { useCamera } from './camera/useCamera';
 import { Editor } from './components/Editor';
+import { Library } from './components/Library';
 import { SendToPc } from './components/SendToPc';
 import { scan } from './scan/client';
 import { defaultQuad, splitQuad, type Point, type Quad, type Split } from './scan/detect';
@@ -9,7 +10,7 @@ import type { Filter } from './scan/enhance';
 import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import { useLiveQuad } from './scan/useLiveQuad';
 import { makePdf } from './pdf';
-import { addPage, clearPages, deletePage, getPage, listPages, type Page } from './store';
+import { addPage, clearPages, deletePage, getPage, listPages, putDoc, type Page } from './store';
 import { canShareFile, downloadFile, shareFile, timestampName } from './utils/share';
 
 const STACK_FRAMES = 4; // 겹쳐 찍기 장수. ponytail: iPhone에서 느리거나 메모리가 부족하면 3으로
@@ -69,12 +70,13 @@ export default function App() {
   const [queue, setQueue] = useState<File[]>([]); // 한 장씩 확인할 남은 사진
   const [importing, setImporting] = useState<File[] | null>(null); // 여러 장 불러오기 방법 고르는 중
   const [viewing, setViewing] = useState<{ id: string; url: string; index: number; note?: string } | null>(null);
-  const [pdf, setPdf] = useState<{ file: File; pages: number } | null>(null);
+  const [pdf, setPdf] = useState<{ file: File; pages: number; kept: boolean } | null>(null);
+  const [library, setLibrary] = useState(false);
   const [sendPc, setSendPc] = useState(false);
   const [auto, toggleAuto] = useToggle('os-auto', false);
   const [multi, toggleMulti] = useToggle('os-multi', false);
   const [book, toggleBook] = useToggle('os-book', false);
-  const overlay = !!(editing || viewing || importing || pdf);
+  const overlay = !!(editing || viewing || importing || pdf || library);
   const { loaded, quad: liveQuad, motion } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
   const [busy, setBusy] = useState(false);
@@ -258,8 +260,13 @@ export default function App() {
     setMessage('PDF 만드는 중…');
     const pages = await listPages();
     const blob = await makePdf(pages);
+    const file = new File([blob], timestampName('pdf'), { type: 'application/pdf' });
+    // 보관함에 남긴다. 저장 공간이 모자라 실패해도 공유·저장은 그대로 할 수 있다.
+    const kept = await putDoc({ id: crypto.randomUUID(), name: file.name.replace(/\.pdf$/, ''), createdAt: Date.now(), pages: pages.length, size: blob.size, blob })
+      .then(() => true, () => false);
+    navigator.storage?.persist?.().catch(() => {});
     setMessage(null);
-    setPdf({ file: new File([blob], timestampName('pdf'), { type: 'application/pdf' }), pages: pages.length });
+    setPdf({ file, pages: pages.length, kept });
   }, 'PDF를 만들지 못했습니다.');
 
   async function share() {
@@ -319,12 +326,20 @@ export default function App() {
       </div>
 
       <footer className="dock">
-        <button className="dock-btn" onClick={() => fileRef.current?.click()} disabled={busy}>
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" />
-          </svg>
-          사진
-        </button>
+        <div className="dock-left">
+          <button className="dock-btn" onClick={() => fileRef.current?.click()} disabled={busy}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" />
+            </svg>
+            사진
+          </button>
+          <button className="dock-btn" onClick={() => setLibrary(true)} disabled={busy}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            보관함
+          </button>
+        </div>
         <button className="shutter" onClick={shoot} disabled={!ready || busy} aria-label="촬영" />
         <button className="save" onClick={savePdf} disabled={!thumbs.length || busy}>
           PDF 저장{thumbs.length ? <small>{thumbs.length}쪽</small> : null}
@@ -365,7 +380,7 @@ export default function App() {
       )}
 
       {pdf && sendPc && (
-        <SendToPc pdf={pdf.file} stream={(videoRef.current?.srcObject as MediaStream | null) ?? null} onClose={() => setSendPc(false)} />
+        <SendToPc files={[pdf.file]} withPages stream={(videoRef.current?.srcObject as MediaStream | null) ?? null} onClose={() => setSendPc(false)} />
       )}
 
       {pdf && !sendPc && (
@@ -373,6 +388,7 @@ export default function App() {
           <div className="sheet">
             <h2>PDF 준비됨</h2>
             <p>{pdf.pages}쪽 · {(pdf.file.size / 1e6).toFixed(1)}MB · {pdf.file.name}</p>
+            <p>{pdf.kept ? '보관함에 저장했습니다. 나중에 보관함에서 다시 공유하거나 PC로 보낼 수 있어요.' : '저장 공간이 모자라 보관함에 남기지 못했습니다. 공유나 기기에 저장으로 보관해 주세요.'}</p>
             {canShareFile(pdf.file) && <button className="sheet-btn primary" onClick={share}>공유<small>파일에 저장, 메신저, 메일 등</small></button>}
             <button className={canShareFile(pdf.file) ? 'sheet-btn' : 'sheet-btn primary'} onClick={() => downloadFile(pdf.file)}>기기에 저장</button>
             <button className="sheet-btn" onClick={() => setSendPc(true)}>PC로 보내기<small>PC 브라우저의 받기 페이지로 바로 보냅니다 (Windows·Mac)</small></button>
@@ -381,6 +397,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {library && <Library stream={(videoRef.current?.srcObject as MediaStream | null) ?? null} onClose={() => setLibrary(false)} />}
 
       {editing && (
         <Editor

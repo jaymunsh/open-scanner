@@ -17,22 +17,28 @@ export type Page = {
   dewarpFail?: string; // 펴기에 실패해 원근 보정만 쓴 이유
 };
 
+/** 보관함: 만든 PDF. 페이지를 지우고 새로 찍어도 남는다. */
+export type Doc = { id: string; name: string; createdAt: number; pages: number; size: number; blob: Blob };
+
 const STORE = 'pages';
+const DOCS = 'docs';
 let dbp: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
   dbp ??= new Promise((res, rej) => {
-    const r = indexedDB.open('open-scanner', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE, { keyPath: 'id' });
+    const r = indexedDB.open('open-scanner', 2);
+    r.onupgradeneeded = () => {
+      for (const name of [STORE, DOCS]) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, { keyPath: 'id' });
+    };
     r.onsuccess = () => res(r.result);
     r.onerror = () => { dbp = null; rej(r.error); };
   });
   return dbp;
 }
 
-async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const tx = (await db()).transaction(STORE, mode);
-  const req = fn(tx.objectStore(STORE));
+async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>, store = STORE): Promise<T> {
+  const tx = (await db()).transaction(store, mode);
+  const req = fn(tx.objectStore(store));
   return new Promise((res, rej) => {
     tx.oncomplete = () => res(req.result);
     tx.onerror = tx.onabort = () => rej(tx.error);
@@ -47,3 +53,11 @@ export const addPage = (p: Page) => run('readwrite', (s) => s.put(p));
 export const getPage = (id: string) => run('readonly', (s) => s.get(id) as IDBRequest<Page | undefined>);
 export const deletePage = (id: string) => run('readwrite', (s) => s.delete(id));
 export const clearPages = () => run('readwrite', (s) => s.clear());
+
+/** 최신이 위 */
+export async function listDocs(): Promise<Doc[]> {
+  const all = await run('readonly', (s) => s.getAll() as IDBRequest<Doc[]>, DOCS);
+  return all.sort((a, b) => b.createdAt - a.createdAt);
+}
+export const putDoc = (d: Doc) => run('readwrite', (s) => s.put(d), DOCS);
+export const deleteDoc = (id: string) => run('readwrite', (s) => s.delete(id), DOCS);

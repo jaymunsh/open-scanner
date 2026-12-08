@@ -1,5 +1,5 @@
-// PC로 보내기: PC 받기 페이지(/receive)의 QR을 찍거나 6자리 코드를 넣어 연결하고, PDF(와 페이지 JPEG)를 보낸다.
-// 연결은 이번 사용 동안(탭·앱을 닫기 전까지) 기억한다.
+// PC로 보내기: PC 받기 페이지(/receive)의 QR을 찍거나 6자리 코드를 넣어 연결하고, 고른 PDF·JPEG를 보낸다.
+// 연결은 이번 사용 동안(탭·앱을 닫기 전까지) 기억해, 받기 페이지가 열려 있는 동안 몇 번이든 다시 보낼 수 있다.
 import { useEffect, useRef, useState } from 'react';
 import type { DataConnection, Peer } from 'peerjs';
 import { scan } from '../scan/client';
@@ -51,10 +51,11 @@ async function connect(code: string): Promise<DataConnection> {
   return c;
 }
 
-type Props = { pdf: File; stream: MediaStream | null; onClose: () => void };
+/** files: 보낼 파일들. withPages: 찍은 페이지 JPEG도 보내기 선택지를 보인다(방금 만든 PDF일 때). */
+type Props = { files: File[]; withPages?: boolean; stream: MediaStream | null; onClose: () => void };
 type Progress = { index: number; total: number; name: string; sent: number; size: number };
 
-export function SendToPc({ pdf, stream, onClose }: Props) {
+export function SendToPc({ files: chosen, withPages, stream, onClose }: Props) {
   const [connected, setConnected] = useState(() => !!conn?.open);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,9 +146,9 @@ export function SendToPc({ pdf, stream, onClose }: Props) {
     setError(null);
     setDone(null);
     try {
-      const files = [pdf];
-      if (images) {
-        const base = pdf.name.replace(/\.pdf$/i, '');
+      const files = [...chosen];
+      if (withPages && images) {
+        const base = chosen[0].name.replace(/\.pdf$/i, '');
         const pages = await listPages();
         pages.forEach((p, i) => files.push(new File([p.image], `${base}-p${String(i + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' })));
       }
@@ -157,7 +158,7 @@ export function SendToPc({ pdf, stream, onClose }: Props) {
         setProgress({ index: i, total: files.length, name: f.name, sent: 0, size: f.size });
         await sendFile(conn, f, (sent) => setProgress({ index: i, total: files.length, name: f.name, sent, size: f.size }));
       }
-      setDone(files.length > 1 ? `${files.length}개 파일을 보냈습니다` : 'PDF를 보냈습니다');
+      setDone(files.length > 1 ? `${files.length}개 파일을 보냈습니다` : files[0].type === 'application/pdf' ? 'PDF를 보냈습니다' : '파일을 보냈습니다');
     } catch (e) {
       setError(reason(e));
       if (!conn?.open) setConnected(false);
@@ -175,7 +176,7 @@ export function SendToPc({ pdf, stream, onClose }: Props) {
         <h2>PC로 보내기</h2>
         {!connected ? (
           <>
-            <p>PC 브라우저에서 <b>이 앱 주소/receive</b>를 열고, 화면의 QR을 비추거나 6자리 숫자를 입력하세요.</p>
+            <p>PC 브라우저에서 <b>{location.host}/receive</b>를 열고, 화면의 QR을 비추거나 6자리 숫자를 입력하세요.</p>
             {stream && <video ref={videoRef} className="qr-view" playsInline muted aria-label="QR 찍는 카메라 화면" />}
             <form className="code-row" onSubmit={(e) => { e.preventDefault(); const c = parseCode(typed); if (c) tryConnect(c); else setError('6자리 숫자를 입력해 주세요.'); }}>
               <input
@@ -188,18 +189,22 @@ export function SendToPc({ pdf, stream, onClose }: Props) {
           </>
         ) : (
           <>
-            <p role="status">PC에 연결됨 · {pdf.name} ({(pdf.size / 1e6).toFixed(1)}MB)</p>
-            <label className="check">
-              <input type="checkbox" checked={images} onChange={(e) => setImages(e.target.checked)} disabled={!!progress} />
-              페이지 이미지(JPEG)도 보내기
-            </label>
+            <p role="status">
+              PC에 연결됨 · {chosen.length > 1 ? `파일 ${chosen.length}개` : chosen[0].name} ({(chosen.reduce((n, f) => n + f.size, 0) / 1e6).toFixed(1)}MB)
+            </p>
+            {withPages && (
+              <label className="check">
+                <input type="checkbox" checked={images} onChange={(e) => setImages(e.target.checked)} disabled={!!progress} />
+                페이지 이미지(JPEG)도 보내기
+              </label>
+            )}
             {progress ? (
               <div className="send-progress" role="status">
                 <span>{progress.total > 1 ? `${progress.index + 1}/${progress.total} · ` : ''}보내는 중 {pct}%</span>
                 <progress max={progress.size} value={progress.sent} />
               </div>
             ) : (
-              <button className="sheet-btn primary" onClick={send}>보내기<small>PC의 받기 페이지가 저장합니다</small></button>
+              <button className="sheet-btn primary" onClick={send}>{done ? '다시 보내기' : '보내기'}<small>PC의 받기 페이지가 저장합니다</small></button>
             )}
             {done && <p className="ok" role="status">{done}</p>}
           </>

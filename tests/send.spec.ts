@@ -135,3 +135,92 @@ test('PC는 PDF·JPEG가 아닌 것, 내용이 다른 것, 이상한 이름을 �
   await expect(pc.getByLabel('받은 파일').locator('li')).toHaveCount(3);
   await expect(pc.getByLabel('받은 파일').locator('li').first()).toContainText('20.0MB');
 });
+
+/** 사진 한 장으로 PDF를 만들어 보관함에 남기고 시트를 닫는다 */
+async function makeDoc(phone: Page) {
+  await phone.locator('input[type=file]').setInputFiles(fixture);
+  await phone.getByRole('button', { name: '확인' }).click({ timeout: 30_000 });
+  await phone.getByRole('button', { name: /PDF 저장/ }).click();
+  await expect(phone.getByText('보관함에 저장했습니다')).toBeVisible({ timeout: 30_000 });
+  await phone.getByRole('button', { name: '모두 지우고 새로 시작' }).click();
+}
+
+test('PDF를 만들면 보관함에 남고, 새로고침 뒤에도 이름 바꾸기·삭제가 된다', async ({ page: phone }) => {
+  await phone.goto(DEV);
+  phone.on('dialog', (d) => d.accept(d.type() === 'prompt' ? '계약서' : undefined));
+  await makeDoc(phone);
+  await makeDoc(phone);
+  await phone.reload();
+  await phone.getByRole('button', { name: '보관함' }).click();
+  const lib = phone.getByRole('dialog', { name: '보관함' });
+  const items = lib.getByLabel('내 스캔').locator('li');
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toContainText('1쪽');
+  await lib.getByRole('button', { name: / 이름 바꾸기$/ }).first().click();
+  await expect(items.first()).toContainText('계약서');
+  await phone.reload();
+  await phone.getByRole('button', { name: '보관함' }).click();
+  await expect(items.first()).toContainText('계약서');
+  await lib.getByRole('button', { name: '계약서 삭제' }).click();
+  await expect(items).toHaveCount(1);
+  await expect(items).not.toContainText('계약서');
+});
+
+test('보관함에서 여러 개 골라 PC로 보내고, 연결된 채로 파일 앱의 JPEG도 다시 보낸다', async ({ browser, page: phone }) => {
+  const { pc, code } = await openReceiver(browser);
+  const names: string[] = [];
+  pc.on('download', (d) => names.push(d.suggestedFilename()));
+  await phone.goto(DEV);
+  phone.on('dialog', (d) => d.accept(d.type() === 'prompt' ? '영수증 모음' : undefined));
+  await makeDoc(phone);
+  await makeDoc(phone);
+  await phone.getByRole('button', { name: '보관함' }).click();
+  const lib = phone.getByRole('dialog', { name: '보관함' });
+  await lib.getByRole('button', { name: / 이름 바꾸기$/ }).first().click();
+  await expect(lib.getByRole('button', { name: /PC로 보내기/ })).toBeDisabled();
+  for (const box of await lib.getByRole('checkbox').all()) await box.check();
+  await lib.getByRole('button', { name: /PC로 보내기 \(2개\)/ }).click();
+
+  const send = phone.getByRole('dialog', { name: 'PC로 보내기' });
+  await send.getByLabel('연결 코드').fill(code);
+  await send.getByRole('button', { name: '연결' }).click();
+  await expect(send.getByText('PC에 연결됨 · 파일 2개')).toBeVisible({ timeout: 30_000 });
+  await expect(send.getByLabel('페이지 이미지(JPEG)도 보내기')).toHaveCount(0);
+  await send.getByRole('button', { name: /^보내기/ }).click();
+  await expect(send.getByText('2개 파일을 보냈습니다')).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => names.length).toBe(2);
+  expect(names).toContain('영수증 모음.pdf');
+  // 같은 연결로 한 번 더
+  await send.getByRole('button', { name: /^다시 보내기/ }).click();
+  await expect.poll(() => names.length, { timeout: 60_000 }).toBe(4);
+  await send.getByRole('button', { name: '닫기' }).click();
+
+  // 파일 앱에서 고르기: PDF·JPEG가 아닌 것은 빼고, 이미 연결돼 있어 바로 보낸다
+  await lib.locator('input[type=file]').setInputFiles([
+    { name: 'document.jpg', mimeType: 'image/jpeg', buffer: readFileSync(fixture) },
+    { name: 'memo.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') },
+  ]);
+  await expect(lib.getByText('PDF·JPEG가 아닌 1개는 뺐습니다')).toBeVisible();
+  await expect(send.getByText('PC에 연결됨 · document.jpg')).toBeVisible();
+  await send.getByRole('button', { name: /^보내기/ }).click();
+  await expect(send.getByText('파일을 보냈습니다')).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => names.length).toBe(5);
+  expect(names[4]).toBe('document.jpg');
+  await expect(pc.getByLabel('받은 파일').locator('li')).toHaveCount(5);
+});
+
+test('폰에서 /receive를 열면 QR 대신 PC에서 열라는 안내가 먼저 보인다', async ({ browser }) => {
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  });
+  const phone = await ctx.newPage();
+  await phone.goto(`${DEV}/receive`);
+  await expect(phone.getByRole('alert')).toContainText('이 페이지는 PC에서 여세요');
+  await expect(phone.getByRole('alert')).toContainText('보관함 → PC로 보내기');
+  await expect(phone.locator('.receive-qr')).toHaveCount(0);
+  await expect(phone.getByRole('link', { name: 'Open Scanner 앱 열기' })).toHaveAttribute('href', '/');
+  await phone.getByRole('button', { name: '그래도 이 기기에서 받기' }).click();
+  await expect(phone.getByLabel('연결 QR 코드')).toBeVisible();
+  await ctx.close();
+});
