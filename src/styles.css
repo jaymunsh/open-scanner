@@ -205,6 +205,13 @@ input { caret-color: var(--accent); }
 .thumb.add { width: 44px; display: grid; place-items: center; color: var(--muted); outline: 1.5px dashed #46474d; opacity: 1; }
 .strip-btn { flex: none; min-height: 44px; margin-left: 6px; padding: 0 12px; border-radius: 10px; color: var(--danger); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
 .strip-btn:active { background: var(--surface-2); }
+.update-bar { position: fixed; z-index: 45; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 100px); width: min(calc(100% - 32px), 420px); display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 16px; border-radius: 16px; background: #26272b; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); font-size: 15px; font-weight: 600; }
+.update-bar span { flex: 1; }
+.update-bar button { min-height: 44px; padding: 0 14px; border-radius: 12px; font-weight: 700; }
+.update-go { background: var(--accent); color: var(--on-accent); }
+.update-x { color: var(--muted); }
+.changes h3 { font-size: 15px; margin: 4px 0; }
+.changes ul { margin: 0 0 8px 18px; display: grid; gap: 6px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 .receive-link { display: grid; gap: 4px; }
 .sheet p.receive-url { margin: 0; padding: 10px 12px; border-radius: 12px; background: #0f1012; border: 1px solid var(--line); color: var(--text); font-size: 15px; font-weight: 600; user-select: all; -webkit-user-select: all; }
 .receive-btns { display: flex; gap: 8px; }

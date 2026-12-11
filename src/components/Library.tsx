@@ -42,6 +42,7 @@ type Sheets =
   | { kind: 'doc'; doc: Doc }
   | { kind: 'strip'; doc: Doc; bytes: number }
   | { kind: 'move'; docs: Doc[] }
+  | { kind: 'newSpace'; docs: Doc[] } // 옮기기 중에 새 공간을 만들어 바로 옮긴다
   | { kind: 'delete'; docs: Doc[] }
   | { kind: 'export'; docs: Doc[] }
   | { kind: 'merge'; docs: Doc[]; keep: boolean }
@@ -344,7 +345,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
         <footer className="library-tools select">
           <button className="export-btn" disabled={!chosen.length} onClick={() => setSheet({ kind: 'export', docs: chosen })} aria-label={`고른 ${chosen.length}개 내보내기`}><Icon name="share" />내보내기</button>
           <button className="export-btn" disabled={inOrder.length < 2 || !inOrder.every(editable)} onClick={() => setSheet({ kind: 'merge', docs: inOrder, keep: true })} aria-label={`고른 ${chosen.length}개 합치기`}><Icon name="merge" />합치기</button>
-          <button className="export-btn" disabled={!chosen.length || spaces.length < 2} onClick={() => setSheet({ kind: 'move', docs: chosen })} aria-label={`고른 ${chosen.length}개 옮기기`}><Icon name="move" />옮기기</button>
+          <button className="export-btn" disabled={!chosen.length} onClick={() => setSheet({ kind: 'move', docs: chosen })} aria-label={`고른 ${chosen.length}개 옮기기`}><Icon name="move" />옮기기</button>
           <button className="export-btn danger" disabled={!chosen.length} onClick={() => setSheet({ kind: 'delete', docs: chosen })} aria-label={`고른 ${chosen.length}개 삭제`}><Icon name="trash" />삭제</button>
         </footer>
       ) : inSpace.length > 0 && (
@@ -378,7 +379,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
               <button className="sheet-btn" onClick={() => viewPdf(sheetDoc)}>PDF 열어 보기</button>
             </>
           )}
-          {spaces.length > 1 && <button className="sheet-btn" onClick={() => setSheet({ kind: 'move', docs: [sheetDoc] })}>다른 공간으로 옮기기</button>}
+          <button className="sheet-btn" onClick={() => setSheet({ kind: 'move', docs: [sheetDoc] })}>다른 공간으로 옮기기</button>
           {used && (
             <button className="sheet-btn" disabled={!used.originals} onClick={() => setSheet({ kind: 'strip', doc: sheetDoc, bytes: used.originals })}>
               원본 사진 지워 용량 줄이기
@@ -419,7 +420,16 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
           counts={counts}
           hide={sheet.docs[0].spaceId}
           onPick={(s) => move(sheet.docs, s)}
+          onNew={() => setSheet({ kind: 'newSpace', docs: sheet.docs })}
           onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet?.kind === 'newSpace' && (
+        <SpaceEditor
+          space={null}
+          taken={spaces.map((s) => s.name)}
+          onSave={async (s) => { await putSpace(s); await onSpaces(); await move(sheet.docs, s); }}
+          onClose={() => setSheet({ kind: 'move', docs: sheet.docs })}
         />
       )}
 

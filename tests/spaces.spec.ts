@@ -89,7 +89,7 @@ test('옮기기·정렬·검색: 문서를 다른 공간으로 옮기고, 이름
   await page.getByRole('dialog', { name: '문서' }).getByRole('button', { name: '다른 공간으로 옮기기' }).click();
   const move = page.getByRole('dialog', { name: '어디로 옮길까요?' });
   await expect(move.getByRole('button', { name: /기본/ })).toHaveCount(0); // 지금 있는 공간은 안 보인다
-  await move.getByRole('button', { name: /계약서/ }).click();
+  await move.getByRole('button', { name: /^계약서/ }).click();
   await expect(lib(page).getByRole('status')).toContainText('‘계약서’(으)로 옮겼어요');
   await expect(cards(page)).toHaveCount(1);
 
@@ -101,7 +101,7 @@ test('옮기기·정렬·검색: 문서를 다른 공간으로 옮기고, 이름
   await page.mouse.up();
   await expect(lib(page).locator('.header-title')).toHaveText('1개 고름');
   await lib(page).getByRole('button', { name: '고른 1개 옮기기' }).click();
-  await page.getByRole('dialog', { name: '어디로 옮길까요?' }).getByRole('button', { name: /계약서/ }).click();
+  await page.getByRole('dialog', { name: '어디로 옮길까요?' }).getByRole('button', { name: /^계약서/ }).click();
   await expect(lib(page).locator('.doc-empty')).toBeVisible();
 
   // 새로고침 뒤에도 옮긴 곳에 있다

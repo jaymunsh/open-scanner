@@ -18,6 +18,9 @@ import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import type { Warn } from './scan/quality';
 import { detectText, useLiveQuad } from './scan/useLiveQuad';
 import { isQuality, makePdf } from './export';
+import { markChangesSeen, unseenChanges } from './changelog';
+import { ChangesSheet } from './components/Changes';
+import { applyUpdate, useUpdateWaiting } from './update';
 import { addPage, DEFAULT_SPACE, defaultSpace, deleteDocRecord, deleteDocs, getPage, getPages, listDocs, listPages, listSpaces, purgeTrash, putDoc, putSpace, restorePages, trashPages, type Doc, type Page, type Space } from './store';
 import { rotateJpeg } from './utils/image';
 import { timestampName } from './utils/share';
@@ -153,7 +156,7 @@ export default function App() {
   const undoRef = useRef<Removed | null>(null);
   const [discarding, setDiscarding] = useState(false); // 찍던 새 문서를 통째로 버릴지 묻는 중
   const [picking, setPicking] = useState<Set<string> | null>(null); // 검토 화면에서 사진 고르는 중 (고른 순서)
-  const [pickSheet, setPickSheet] = useState<'move' | 'export' | null>(null);
+  const [pickSheet, setPickSheet] = useState<'move' | 'newSpace' | 'export' | null>(null);
   const [pcFiles, setPcFiles] = useState<File[] | null>(null);
   const [pickCounts, setPickCounts] = useState<Record<string, number>>({});
   const [libKey, setLibKey] = useState(0); // 되돌리기로 문서가 바뀌면 보관함을 다시 읽게
@@ -163,6 +166,9 @@ export default function App() {
   const [defaultFilter, setDefaultFilter] = useDefaultFilter();
   const [settings, setSettings] = useState(false);
   const [onboarding, finishOnboarding] = useOnboarding();
+  const [changes, setChanges] = useState(() => unseenChanges(onboarding)); // 업데이트 뒤 처음 열 때 보여 줄 바뀐 점
+  const updateWaiting = useUpdateWaiting();
+  const [updateClosed, setUpdateClosed] = useState(false); // 이번 버전 알림을 닫았다
   const overlay = !!(editing || viewing || importing || saved || library || onboarding || picker || newSpace || settings);
   const { quad: liveQuad, motion, status: detect, retry: retryDetect, hint: liveHint } = useLiveQuad(videoRef, ready && !overlay, book);
   const [thumbs, setThumbs] = useState<Thumb[]>([]);
@@ -1048,7 +1054,16 @@ export default function App() {
           counts={pickCounts}
           current={space.id}
           onPick={movePicked}
+          onNew={() => setPickSheet('newSpace')}
           onClose={() => setPickSheet(null)}
+        />
+      )}
+      {picking && pickSheet === 'newSpace' && (
+        <SpaceEditor
+          space={null}
+          taken={spaces.map((s) => s.name)}
+          onSave={async (s) => { await putSpace(s); await reloadSpaces(); movePicked(s); }}
+          onClose={() => setPickSheet('move')}
         />
       )}
       {picking && pickSheet === 'export' && (
@@ -1162,6 +1177,15 @@ export default function App() {
         : undo && <p className="toast fixed" role="status">{undo.label}<button onClick={undoRemove}>되돌리기</button></p>}
 
       {onboarding && <Onboarding onDone={finishOnboarding} />}
+      {!onboarding && changes.length > 0 && <ChangesSheet changes={changes} onClose={() => { markChangesSeen(); setChanges([]); }} />}
+      {/* 새 버전 알림: 찍거나 고치는 중(모서리 맞추기·검토·연 문서·찍던 쪽이 있는 촬영 화면)에는 띄우지 않고, 보관함·설정 같은 쉬는 화면에서 띄운다 */}
+      {updateWaiting && !updateClosed && !busy && !editing && !viewing && !openDoc && !importing && !onboarding && (library || settings || !thumbs.length) && (
+        <div className="update-bar" role="alert">
+          <span>새 버전이 있어요</span>
+          <button className="update-go" onClick={() => applyUpdate()}>업데이트</button>
+          <button className="update-x" onClick={() => setUpdateClosed(true)} aria-label="새 버전 알림 닫기">닫기</button>
+        </div>
+      )}
     </div>
   );
 }

@@ -84,7 +84,7 @@ test('보관함: 공간 안에서 길게 눌러 고르기·삭제, 빈 화면에
   await page.waitForTimeout(600);
   await page.mouse.up();
   await expect(lib.getByRole('button', { name: '고른 1개 내보내기' })).toBeEnabled();
-  await expect(lib.getByRole('button', { name: '고른 1개 옮기기' })).toBeDisabled(); // 공간이 하나뿐이라 옮길 곳이 없다
+  await expect(lib.getByRole('button', { name: '고른 1개 옮기기' })).toBeEnabled(); // 공간이 하나뿐이어도 옮기기에서 새 공간을 만들 수 있다
   await lib.getByRole('button', { name: '고른 1개 삭제' }).click();
   const confirm = page.getByRole('dialog', { name: '문서 지우기' });
   await expect(confirm).toContainText('‘영수증’을(를) 지울까요?');
@@ -333,8 +333,7 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await B('설정').click();
   await expect(page.getByRole('region', { name: '저장 공간' })).toContainText('쓰는 중');
   await shot('22-settings-storage');
-  await page.getByRole('region', { name: '기본 내보내기' }).scrollIntoViewIfNeeded();
-  await page.locator('.sheet').evaluate((e) => e.scrollTo(0, e.scrollHeight));
+  await page.getByRole('region', { name: '기본 내보내기' }).evaluate((e) => e.scrollIntoView({ block: 'start' }));
   await shot('25-settings-export-backup');
   await page.getByRole('region', { name: 'PC로 받기' }).evaluate((e) => e.scrollIntoView({ block: 'center' }));
   await shot('30-settings-receive');
@@ -345,7 +344,7 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
 
   // 예전 버전에서 만든 PDF: 쪽을 고칠 수 없다고 알린다
   const old = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
-  await old.addInitScript(() => localStorage.setItem('os-onboarded', '1'));
+  await old.addInitScript(() => (localStorage.setItem('os-onboarded', '1'), localStorage.setItem('os-seen-changes', '9999')));
   const p3 = await old.newPage();
   await p3.route('**/__blank', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   await p3.goto(`${DEV}/__blank`);
@@ -370,7 +369,7 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await old.close();
 
   const empty = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
-  await empty.addInitScript(() => localStorage.setItem('os-onboarded', '1'));
+  await empty.addInitScript(() => (localStorage.setItem('os-onboarded', '1'), localStorage.setItem('os-seen-changes', '9999')));
   const p2 = await empty.newPage();
   await p2.goto(DEV);
   await p2.getByRole('button', { name: '보관함' }).click();

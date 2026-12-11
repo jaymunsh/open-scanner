@@ -27,7 +27,8 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt', // 새 버전은 알림의 '업데이트'를 눌렀을 때만 바꾼다 (src/update.ts)
+      injectRegister: false, // 등록은 src/update.ts가 한다
       includeAssets: ['icons/*.png', 'icons/favicon.svg'],
       workbox: {
         // OpenCV.js(약 10MB), ONNX Runtime wasm(약 12MB), AI 모델(4.7MB)은 설치 때 받지 않고, 처음 쓸 때 받아 캐시한다.

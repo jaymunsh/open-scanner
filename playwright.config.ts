@@ -9,10 +9,10 @@ export default defineConfig({
   use: {
     viewport: { width: 390, height: 844 },
     permissions: ['camera'],
-    // 첫 실행 안내는 본 것으로 둔다 (안내 화면 자체는 tests/ui.spec.ts에서 확인)
+    // 첫 실행 안내와 새로 바뀐 점은 본 것으로 둔다 (그 화면들은 tests/ui.spec.ts, tests/update.spec.ts에서 확인)
     storageState: {
       cookies: [],
-      origins: [DEV, PREVIEW].map((origin) => ({ origin, localStorage: [{ name: 'os-onboarded', value: '1' }] })),
+      origins: [DEV, PREVIEW].map((origin) => ({ origin, localStorage: [{ name: 'os-onboarded', value: '1' }, { name: 'os-seen-changes', value: '9999' }] })),
     },
     launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
   },

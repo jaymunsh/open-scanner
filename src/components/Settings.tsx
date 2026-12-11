@@ -4,6 +4,7 @@ import { loadExportOpts, QUALITIES, saveExportOpts, type ExportOpts } from '../e
 import { FILTERS, type Filter } from '../scan/enhance';
 import { device, listDocs, stripOriginals, usage, type Device, type Usage } from '../store';
 import { BackupSheet, RestoreSheet } from './Backup';
+import { ChangesSheet } from './Changes';
 import { ReceiveLink } from './SendToPc';
 import { fmtSize } from './DocSheet';
 import { Sheet } from './Sheet';
@@ -17,7 +18,7 @@ export function Settings({ filter, onFilter, stream, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [ex, setEx] = useState(loadExportOpts);
-  const [view, setView] = useState<'backup' | 'restore' | null>(null);
+  const [view, setView] = useState<'backup' | 'restore' | 'changes' | null>(null);
   const setExport = (p: Partial<ExportOpts>) => { const n = { ...ex, ...p }; saveExportOpts(n); setEx(n); };
 
   const measure = () => Promise.all([usage().then(setUsed, () => setNote('쓴 용량을 재지 못했습니다.')), device().then(setDev)]);
@@ -46,6 +47,7 @@ export function Settings({ filter, onFilter, stream, onClose }: Props) {
   }
 
   if (view === 'backup') return <BackupSheet stream={stream} onClose={() => { setView(null); measure(); }} />;
+  if (view === 'changes') return <ChangesSheet onClose={() => setView(null)} />;
   if (view === 'restore') return <RestoreSheet docCount={used?.docs ?? 0} onClose={() => setView(null)} />;
 
   if (asking && used) {
@@ -122,6 +124,7 @@ export function Settings({ filter, onFilter, stream, onClose }: Props) {
         <button className="sheet-btn" onClick={() => setView('backup')}>보관함 백업 만들기<small>작업 공간·문서·쪽 사진·설정을 파일 하나로. 기기를 바꾸거나 주소가 바뀔 때 옮겨요</small></button>
         <button className="sheet-btn" onClick={() => setView('restore')}>백업에서 가져오기<small>파일 앱의 백업을 골라 지금 것과 합치거나 전부 바꿔요</small></button>
       </section>
+      <button className="sheet-btn" onClick={() => setView('changes')}>새로 바뀐 점<small>버전 {__APP_VERSION__}</small></button>
       <button className="sheet-btn plain" onClick={onClose}>닫기</button>
     </Sheet>
   );

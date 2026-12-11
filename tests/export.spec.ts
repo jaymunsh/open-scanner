@@ -127,7 +127,7 @@ test('공유가 실패하면 ZIP으로 기기에 저장하고, 공유 기능이 
   const doc = await PDFDocument.load(readFileSync((await pdf.path())!));
   for (const p of doc.getPages()) expect([Math.round(p.getWidth()), Math.round(p.getHeight())]).toEqual([595, 842]);
 
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [{ origin: DEV, localStorage: [{ name: 'os-onboarded', value: '1' }] }] }, permissions: ['camera'] });
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [{ origin: DEV, localStorage: [{ name: 'os-onboarded', value: '1' }, { name: 'os-seen-changes', value: '9999' }] }] }, permissions: ['camera'] });
   const p2 = await ctx.newPage();
   await fakeShare(p2, 'none');
   const s2 = await savedSheet(p2, 2);

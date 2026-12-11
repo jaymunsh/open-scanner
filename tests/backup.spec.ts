@@ -25,7 +25,7 @@ const snapshot = (page: Page) => page.evaluate(async () => {
 async function wipe(page: Page) {
   await page.route('**/__blank', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   await page.goto(`${DEV}/__blank`);
-  await page.evaluate(() => new Promise((r) => { localStorage.clear(); localStorage.setItem('os-onboarded', '1'); const q = indexedDB.deleteDatabase('open-scanner'); q.onsuccess = q.onerror = q.onblocked = r; }));
+  await page.evaluate(() => new Promise((r) => { localStorage.clear(); (localStorage.setItem('os-onboarded', '1'), localStorage.setItem('os-seen-changes', '9999')); const q = indexedDB.deleteDatabase('open-scanner'); q.onsuccess = q.onerror = q.onblocked = r; }));
   await page.goto(DEV);
 }
 

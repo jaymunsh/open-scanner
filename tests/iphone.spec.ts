@@ -43,7 +43,7 @@ test('webkit: 세로 카메라에서 실시간 초록 사각형이 뜨고 상태
   const b = await playwright.webkit.launch();
   try {
     const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
-    await ctx.addInitScript(() => localStorage.setItem('os-onboarded', '1'));
+    await ctx.addInitScript(() => (localStorage.setItem('os-onboarded', '1'), localStorage.setItem('os-seen-changes', '9999')));
     // WebKit 가상 카메라 대신 장면을 그린 canvas 스트림을 카메라로 준다.
     // navigator.mediaDevices(객체)에 직접 심으면 WebKit이 그 객체를 새로 만들 때 가끔 사라져(약 5번에 1번),
     // 앱이 진짜 getUserMedia(종이가 없는 WebKit 내장 가상 카메라)를 불러 사각형이 뜨지 않았다. prototype에 심어야 남는다.
