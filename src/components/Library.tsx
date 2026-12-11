@@ -34,6 +34,8 @@ type Props = {
   onOpen: (doc: Doc, view: string | null) => void;
   /** 이 공간을 골라 촬영 화면으로 */
   onShoot: (space: Space) => void;
+  /** 고른 순서대로 새 문서 하나로 합쳐 연다. keep: 원본 문서를 남긴다 */
+  onMerge: (docs: Doc[], keep: boolean, view: string | null) => void;
 };
 
 type Sheets =
@@ -42,6 +44,7 @@ type Sheets =
   | { kind: 'move'; docs: Doc[] }
   | { kind: 'delete'; docs: Doc[] }
   | { kind: 'export'; docs: Doc[] }
+  | { kind: 'merge'; docs: Doc[]; keep: boolean }
   | { kind: 'space'; space: Space | null };
 
 const LONG_PRESS_MS = 450;
@@ -55,7 +58,7 @@ function fmtDate(t: number) {
 const SORT_KEY = 'os-sort';
 type Sort = 'date' | 'name';
 
-export function Library({ spaces, current, view: initialView, stream, onClose, onSpaces, onOpen, onShoot }: Props) {
+export function Library({ spaces, current, view: initialView, stream, onClose, onSpaces, onOpen, onShoot, onMerge }: Props) {
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [view, setView] = useState(initialView);
   const [sort, setSortState] = useState<Sort>(() => { try { return localStorage.getItem(SORT_KEY) === 'name' ? 'name' : 'date'; } catch { return 'date'; } });
@@ -114,6 +117,8 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
   const inSpace = space ? all.filter((d) => spaceOf(d).id === space.id) : [];
   const listed = sort === 'name' ? [...inSpace].sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true })) : inSpace;
   const chosen = inSpace.filter((d) => picked.has(d.id));
+  /** 고른 순서 (Set은 넣은 순서를 지킨다) */
+  const inOrder = [...picked].map((id) => inSpace.find((d) => d.id === id)).filter((d): d is Doc => !!d);
 
   function setSort(s: Sort) {
     try { localStorage.setItem(SORT_KEY, s); } catch { /* 이번 실행에만 */ }
@@ -338,6 +343,7 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
       {space && !q && (selecting ? (
         <footer className="library-tools select">
           <button className="export-btn" disabled={!chosen.length} onClick={() => setSheet({ kind: 'export', docs: chosen })} aria-label={`고른 ${chosen.length}개 내보내기`}><Icon name="share" />내보내기</button>
+          <button className="export-btn" disabled={inOrder.length < 2 || !inOrder.every(editable)} onClick={() => setSheet({ kind: 'merge', docs: inOrder, keep: true })} aria-label={`고른 ${chosen.length}개 합치기`}><Icon name="merge" />합치기</button>
           <button className="export-btn" disabled={!chosen.length || spaces.length < 2} onClick={() => setSheet({ kind: 'move', docs: chosen })} aria-label={`고른 ${chosen.length}개 옮기기`}><Icon name="move" />옮기기</button>
           <button className="export-btn danger" disabled={!chosen.length} onClick={() => setSheet({ kind: 'delete', docs: chosen })} aria-label={`고른 ${chosen.length}개 삭제`}><Icon name="trash" />삭제</button>
         </footer>
@@ -387,6 +393,23 @@ export function Library({ spaces, current, view: initialView, stream, onClose, o
 
       {sheet?.kind === 'export' && (
         <ExportSheet docs={sheet.docs} spaceQuality={qualityOf(sheet.docs[0])} onPc={(f) => { setSheet(null); setSending(f); }} onClose={() => setSheet(null)} />
+      )}
+
+      {sheet?.kind === 'merge' && (
+        <Sheet label="문서 합치기" onClose={() => setSheet(null)}>
+          <h2>문서 {sheet.docs.length}개를 하나로 합칠까요?</h2>
+          <p>고른 순서대로 이어 붙여 &lsquo;{sheet.docs[0].name} 외 {sheet.docs.length - 1}개&rsquo;를 이 공간에 만들고 바로 열어요. 순서 바꾸기·빼기는 연 뒤에 해요.</p>
+          <ol className="merge-list">
+            {sheet.docs.map((d) => <li key={d.id}>{d.name} <small>{d.pages}쪽</small></li>)}
+          </ol>
+          <div className="segment" role="radiogroup" aria-label="원본 문서">
+            <button role="radio" aria-checked={sheet.keep} onClick={() => setSheet({ ...sheet, keep: true })}>원본 문서 남기기</button>
+            <button role="radio" aria-checked={!sheet.keep} onClick={() => setSheet({ ...sheet, keep: false })}>합친 뒤 원본 지우기</button>
+          </div>
+          <p className="sheet-note">{sheet.keep ? '원본 문서는 그대로 두고 사본으로 합쳐요.' : '원본 문서는 보관함에서 빠져요. 합친 직후 잠깐은 되돌릴 수 있어요.'}</p>
+          <button className="sheet-btn primary center" onClick={() => onMerge(sheet.docs, sheet.keep, view)}>{sheet.docs.reduce((n, d) => n + d.pages, 0)}쪽 합치기</button>
+          <button className="sheet-btn plain" onClick={() => setSheet(null)}>취소</button>
+        </Sheet>
       )}
 
       {sheet?.kind === 'move' && (

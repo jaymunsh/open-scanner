@@ -28,12 +28,14 @@ type PickerProps = {
   onPick: (s: Space) => void;
   onNew?: () => void;
   onClose: () => void;
+  note?: string; // 제목 아래 한마디
 };
 
-export function SpacePicker({ title, spaces, counts, current, hide, onPick, onNew, onClose }: PickerProps) {
+export function SpacePicker({ title, spaces, counts, current, hide, onPick, onNew, onClose, note }: PickerProps) {
   return (
     <Sheet label={title} onClose={onClose}>
       <h2>{title}</h2>
+      {note && <p>{note}</p>}
       <ul className="space-list" role="list">
         {spaces.filter((s) => s.id !== hide).map((s) => (
           <li key={s.id}>

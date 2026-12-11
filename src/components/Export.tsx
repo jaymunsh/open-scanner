@@ -54,7 +54,7 @@ export function ExportPanel({ items, opts, setOpts, onPc }: Props) {
   // 고른 대로 미리 만든다. 기본(PDF·고화질·사진 비율)은 보관함에 있는 PDF를 그대로 쓴다.
   useEffect(() => {
     let stop = false;
-    const fast = o.format === 'pdf' && o.quality === 'high' && o.paper === 'fit';
+    const fast = o.format === 'pdf' && o.quality === 'high' && o.paper === 'fit' && items.every((i) => i.doc.blob); // 고른 사진만 내보낼 때는 PDF가 아직 없다
     if (!fast && !pages) return;
     (async () => {
       const list: Blob[][] = [];
@@ -135,11 +135,11 @@ export function ExportPanel({ items, opts, setOpts, onPc }: Props) {
 }
 
 /** 보관함에서 여러 개 골라 내보내기 */
-export function ExportSheet({ docs, spaceQuality, onPc, onClose }: { docs: Doc[]; spaceQuality?: Quality; onPc: (files: File[]) => void; onClose: () => void }) {
+export function ExportSheet({ docs, title, spaceQuality, onPc, onClose }: { docs: Doc[]; title?: string; spaceQuality?: Quality; onPc: (files: File[]) => void; onClose: () => void }) {
   const [opts, setOpts] = useExportOpts(spaceQuality);
   return (
     <Sheet label="내보내기" onClose={onClose} className="export">
-      <h2>고른 {docs.length}개 내보내기</h2>
+      <h2>{title ?? `고른 ${docs.length}개 내보내기`}</h2>
       {!docs.every(editable) && <p className="sheet-note">예전 버전에서 만든 PDF가 섞여 있어 PDF 그대로 내보내요.</p>}
       <ExportPanel items={docs.map((doc) => ({ doc, name: doc.name }))} opts={opts} setOpts={setOpts} onPc={onPc} />
       <button className="sheet-btn plain" onClick={onClose}>닫기</button>

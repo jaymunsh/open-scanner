@@ -301,6 +301,10 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await B('선택').click();
   await page.locator('.doc-check').first().check();
   await shot('09-library-select');
+  await page.locator('.doc-check').nth(1).check();
+  await B('고른 2개 합치기').click();
+  await shot('29-merge');
+  await page.getByRole('dialog', { name: '문서 합치기' }).getByRole('button', { name: '취소' }).click();
   await B('완료').click();
   await page.locator('.library .back').click();
   await B(/^영수증 공간 열기/).click();
@@ -314,6 +318,15 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await B('12월 점심 영수증 열기').click();
   await expect(page.locator('.page-view')).toBeVisible();
   await shot('17-doc-reopen');
+  await page.locator('.page-view').getByRole('button', { name: '선택' }).click();
+  const pick = page.getByRole('dialog', { name: '사진 고르기' });
+  await pick.getByRole('button', { name: '1쪽', exact: true }).click();
+  await pick.getByRole('button', { name: '3쪽', exact: true }).click();
+  await shot('27-pick-pages');
+  await pick.getByRole('button', { name: '고른 2장 옮기기' }).click();
+  await shot('28-pick-move');
+  await page.getByRole('dialog', { name: /어디로 옮길까요/ }).getByRole('button', { name: '닫기' }).click();
+  await pick.getByRole('button', { name: '취소' }).click();
   await B('쪽 추가').click();
   await page.waitForTimeout(2600);
   await shot('18-doc-add-pages');
@@ -323,6 +336,8 @@ test('스크린샷: 주요 화면 (iPhone 크기)', async ({ browser }) => {
   await page.getByRole('region', { name: '기본 내보내기' }).scrollIntoViewIfNeeded();
   await page.locator('.sheet').evaluate((e) => e.scrollTo(0, e.scrollHeight));
   await shot('25-settings-export-backup');
+  await page.getByRole('region', { name: 'PC로 받기' }).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await shot('30-settings-receive');
   await B(/보관함 백업 만들기/).click();
   await expect(page.getByRole('radio', { name: '원본 포함' })).toContainText('MB');
   await shot('26-backup');

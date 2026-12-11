@@ -79,3 +79,30 @@ export async function newSpace(page: Page, name: string) {
 /** ZIP 안 파일 이름. 내용 확인(CRC)까지 한다. macOS unzip은 UTF-8 이름을 깨뜨려서 Python zipfile로 연다 */
 export const zipNames = (path: string) =>
   execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print("\\n".join(z.namelist()))', path]).toString().trim().split('\n');
+
+/** 공유를 흉내 낸다: mode가 ok면 받은 파일을 window.__shared에 남기고, fail이면 거절, none이면 공유 기능이 없는 브라우저 */
+export async function fakeShare(page: Page, mode: 'ok' | 'fail' | 'none') {
+  await page.addInitScript((mode) => {
+    const w = window as unknown as { __shared: { name: string; type: string; size: number; w: number; h: number }[] };
+    w.__shared = [];
+    if (mode === 'none') {
+      Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true });
+      return;
+    }
+    Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true });
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: async ({ files }: { files: File[] }) => {
+        if (mode === 'fail') throw new DOMException('막힘', 'NotAllowedError');
+        for (const f of files) { const b = await createImageBitmap(f).catch(() => null); w.__shared.push({ name: f.name, type: f.type, size: f.size, w: b?.width ?? 0, h: b?.height ?? 0 }); }
+      },
+    });
+  }, mode);
+}
+
+/** 흉내 낸 공유 시트가 받은 파일 (n개가 될 때까지 기다린다) */
+export async function sharedFiles(page: Page, n: number) {
+  const get = () => page.evaluate(() => (window as unknown as { __shared: { name: string; type: string; w: number; h: number }[] }).__shared);
+  await expect.poll(async () => (await get()).length).toBe(n);
+  return get();
+}

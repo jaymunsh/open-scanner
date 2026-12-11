@@ -50,6 +50,30 @@ async function connect(code: string): Promise<DataConnection> {
   return c;
 }
 
+export const receiveUrl = () => `${location.origin}/receive`;
+
+/** PC 받기 주소: 전체 주소와 복사·공유 단추. 공유로 카톡·에어드롭 등을 거쳐 PC에 주소를 보낸다. */
+export function ReceiveLink() {
+  const url = receiveUrl();
+  const [note, setNote] = useState<string | null>(null);
+  async function copy() {
+    try { await navigator.clipboard.writeText(url); setNote('주소를 복사했어요'); } catch { setNote('복사하지 못했어요. 주소를 길게 눌러 복사해 주세요.'); }
+  }
+  async function share() {
+    try { await navigator.share({ title: 'Open Scanner PC 받기', url }); } catch { /* 닫음 */ }
+  }
+  return (
+    <div className="receive-link">
+      <p className="receive-url" aria-label="PC 받기 주소">{url}</p>
+      <div className="receive-btns">
+        <button className="text-btn" onClick={copy}>주소 복사</button>
+        {'share' in navigator && <button className="text-btn" onClick={share}>주소 공유</button>}
+      </div>
+      {note && <p className="ok" role="status">{note}</p>}
+    </div>
+  );
+}
+
 /** files: 보낼 파일들 (내보내기에서 고른 형식·화질대로 만든 것, 또는 파일 앱에서 고른 것) */
 type Props = { files: File[]; stream: MediaStream | null; onClose: () => void };
 type Progress = { index: number; total: number; name: string; sent: number; size: number };
@@ -169,7 +193,8 @@ export function SendToPc({ files: chosen, stream, onClose }: Props) {
         <h2>PC로 보내기</h2>
         {!connected ? (
           <>
-            <p>PC 브라우저에서 <b>{location.host}/receive</b>를 열고, 화면의 QR을 비추거나 6자리 숫자를 입력하세요.</p>
+            <p>PC 브라우저에서 아래 주소를 열고, 화면의 QR을 비추거나 6자리 숫자를 입력하세요.</p>
+            <ReceiveLink />
             {stream && <video ref={videoRef} className="qr-view" playsInline muted aria-label="QR 찍는 카메라 화면" />}
             <form className="code-row" onSubmit={(e) => { e.preventDefault(); const c = parseCode(typed); if (c) tryConnect(c); else setError('6자리 숫자를 입력해 주세요.'); }}>
               <input

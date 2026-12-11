@@ -4,6 +4,7 @@ import { loadExportOpts, QUALITIES, saveExportOpts, type ExportOpts } from '../e
 import { FILTERS, type Filter } from '../scan/enhance';
 import { device, listDocs, stripOriginals, usage, type Device, type Usage } from '../store';
 import { BackupSheet, RestoreSheet } from './Backup';
+import { ReceiveLink } from './SendToPc';
 import { fmtSize } from './DocSheet';
 import { Sheet } from './Sheet';
 
@@ -110,6 +111,11 @@ export function Settings({ filter, onFilter, stream, onClose }: Props) {
           </>
         ) : <p>용량을 재는 중…</p>}
         {note && <p className="ok" role="status">{note}</p>}
+      </section>
+      <section className="storage" aria-label="PC로 받기">
+        <h3>PC로 받기</h3>
+        <p className="sheet-note">PC 브라우저에서 이 주소를 여세요. 화면의 QR을 폰으로 비추면 스캔을 PC로 바로 보낼 수 있어요.</p>
+        <ReceiveLink />
       </section>
       <section className="storage" aria-label="보관함 백업">
         <h3>보관함 백업</h3>

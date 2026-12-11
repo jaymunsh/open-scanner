@@ -19,6 +19,8 @@ const P = {
   doc: <><path d="M6 2.5h8l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4a1.5 1.5 0 0 1 1-1.5z" /><path d="M14 2.5V7.5h5M8.5 12.5h7M8.5 16h5" /></>,
   book: <><path d="M12 6.5C10 5 7 4.5 3 4.5v13c4 0 7 .5 9 2 2-1.5 5-2 9-2v-13c-4 0-7 .5-9 2z" /><path d="M12 6.5v13" /></>,
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  merge: <><rect x="3" y="3.5" width="8" height="10" rx="1.2" /><rect x="13" y="3.5" width="8" height="10" rx="1.2" /><path d="M7 16.5 12 20.5l5-4M12 13.5v7" /></>,
+  select: <><rect x="3.5" y="3.5" width="17" height="17" rx="3" /><path d="m8 12.3 2.8 2.8L16.3 9.5" /></>,
   down: <path d="m6 9.5 6 6 6-6" />,
   plus: <path d="M12 5v14M5 12h14" />,
   more: <><circle cx="5.5" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="18.5" cy="12" r="1.3" fill="currentColor" stroke="none" /></>,

@@ -263,3 +263,6 @@ export async function clearLibrary() {
   t.objectStore(SPACES).clear();
   await done(t);
 }
+
+/** 문서 기록만 지운다. 쪽은 다른 문서로 옮겨 갔거나(사진 옮기기·합치기) 되돌리기로 다시 쓰므로 남긴다 */
+export const deleteDocRecord = (id: string) => run('readwrite', (s) => s.delete(id), DOCS);

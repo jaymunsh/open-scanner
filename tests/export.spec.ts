@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { addPhoto, DEV, openSpace, zipNames } from './helpers';
+import { addPhoto, DEV, fakeShare, openSpace, sharedFiles, zipNames } from './helpers';
 
 // 내보내기: 형식(PDF / 사진 JPEG)·화질(고화질·보통·작게)·용지(사진 비율 / A4), 공유가 안 될 때 기기에 저장(ZIP).
 
@@ -80,33 +80,6 @@ test('화질별 쪽 JPEG: 긴 변·용량이 줄고, 흑백 쪽은 작게에서�
   writeFileSync(join(dir, 'a.zip'), Buffer.from(r.zip, 'base64'));
   expect(zipNames(join(dir, 'a.zip'))).toEqual(['문서-01.jpg', '문서-02.jpg']);
 });
-
-/** 공유를 흉내 낸다: mode가 ok면 받은 파일을 window.__shared에 남기고, fail이면 거절, none이면 공유 기능이 없는 브라우저 */
-async function fakeShare(page: Page, mode: 'ok' | 'fail' | 'none') {
-  await page.addInitScript((mode) => {
-    const w = window as unknown as { __shared: { name: string; type: string; size: number; w: number; h: number }[] };
-    w.__shared = [];
-    if (mode === 'none') {
-      Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true });
-      return;
-    }
-    Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true });
-    Object.defineProperty(navigator, 'share', {
-      configurable: true,
-      value: async ({ files }: { files: File[] }) => {
-        if (mode === 'fail') throw new DOMException('막힘', 'NotAllowedError');
-        for (const f of files) { const b = await createImageBitmap(f).catch(() => null); w.__shared.push({ name: f.name, type: f.type, size: f.size, w: b?.width ?? 0, h: b?.height ?? 0 }); }
-      },
-    });
-  }, mode);
-}
-
-/** 흉내 낸 공유 시트가 받은 파일 (n개가 될 때까지 기다린다) */
-async function sharedFiles(page: Page, n: number) {
-  const get = () => page.evaluate(() => (window as unknown as { __shared: { name: string; type: string; w: number; h: number }[] }).__shared);
-  await expect.poll(async () => (await get()).length).toBe(n);
-  return get();
-}
 
 /** 쪽 n장을 찍고 PDF 저장 시트를 연다 */
 async function savedSheet(page: Page, n: number, name = '회의') {

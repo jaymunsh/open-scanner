@@ -4,7 +4,9 @@ import { useCamera } from './camera/useCamera';
 import { DocSheet } from './components/DocSheet';
 import { Editor } from './components/Editor';
 import { Icon } from './components/icons';
+import { ExportSheet } from './components/Export';
 import { Library } from './components/Library';
+import { SendToPc } from './components/SendToPc';
 import { Onboarding, useOnboarding } from './components/Onboarding';
 import { Settings } from './components/Settings';
 import { Sheet } from './components/Sheet';
@@ -16,7 +18,7 @@ import { useAutoCapture, type AutoState } from './scan/useAutoCapture';
 import type { Warn } from './scan/quality';
 import { detectText, useLiveQuad } from './scan/useLiveQuad';
 import { isQuality, makePdf } from './export';
-import { addPage, DEFAULT_SPACE, defaultSpace, getPage, getPages, listDocs, listPages, listSpaces, purgeTrash, putDoc, putSpace, restorePages, trashPages, type Doc, type Page, type Space } from './store';
+import { addPage, DEFAULT_SPACE, defaultSpace, deleteDocRecord, deleteDocs, getPage, getPages, listDocs, listPages, listSpaces, purgeTrash, putDoc, putSpace, restorePages, trashPages, type Doc, type Page, type Space } from './store';
 import { rotateJpeg } from './utils/image';
 import { timestampName } from './utils/share';
 
@@ -118,8 +120,15 @@ const AUTO_HINT: Record<AutoState, string> = {
 
 
 type Viewing = { id: string; url: string; index: number; note?: string; filter?: Filter; original: boolean /* 촬영 원본이 남아 있나 */ };
-/** 방금 지운 쪽들. 저장소에는 '지움 표시'만 해 두고(앱이 꺼져도 남는다), 되돌릴 시간이 지나면 실제로 지운다. */
-type Removed = { items: { t: Thumb; index: number }[]; label: string };
+/**
+ * 방금 지운 쪽들. 저장소에는 '지움 표시'만 해 두고(앱이 꺼져도 남는다), 되돌릴 시간이 지나면 실제로 지운다.
+ * moved가 있으면 지운 게 아니라 새 문서로 옮긴 것(사진 옮기기·합치기): 되돌리면 만든 문서를 없애고 restore 문서들을 되살린다.
+ * ctx: 그때 다루던 문서(id, 새 문서면 null). 지금도 같은 문서일 때만 쪽 목록에 다시 끼워 넣는다.
+ */
+type Removed = {
+  items: { t: Thumb; index: number }[]; label: string; ctx?: string | null;
+  moved?: { created: Doc; restore: Doc[]; drop: boolean /* 만든 문서의 쪽까지 지운다(복제해 만든 쪽) */ };
+};
 /** 보관함에서 어느 화면을 보고 있었나 (view: 연 공간, null이면 공간 목록) */
 type LibView = { view: string | null };
 
@@ -143,6 +152,11 @@ export default function App() {
   const [undo, setUndo] = useState<Removed | null>(null);
   const undoRef = useRef<Removed | null>(null);
   const [discarding, setDiscarding] = useState(false); // 찍던 새 문서를 통째로 버릴지 묻는 중
+  const [picking, setPicking] = useState<Set<string> | null>(null); // 검토 화면에서 사진 고르는 중 (고른 순서)
+  const [pickSheet, setPickSheet] = useState<'move' | 'export' | null>(null);
+  const [pcFiles, setPcFiles] = useState<File[] | null>(null);
+  const [pickCounts, setPickCounts] = useState<Record<string, number>>({});
+  const [libKey, setLibKey] = useState(0); // 되돌리기로 문서가 바뀌면 보관함을 다시 읽게
   const [auto, setAuto] = useSetting('os-auto', false);
   const [multi, setMulti] = useSetting('os-multi', false);
   const [book, setBook] = useSetting('os-book', false);
@@ -209,6 +223,7 @@ export default function App() {
     undoRef.current = null;
     setUndo(null);
     u.items.forEach(({ t }) => URL.revokeObjectURL(t.url));
+    if (u.moved) return; // 옮긴 쪽은 새 문서에 있다
     await purgeTrash(u.items.map(({ t }) => t.id)).catch(() => {}); // 실패해도 지움 표시가 남아 다음에 켤 때 지운다
   }
 
@@ -382,6 +397,8 @@ export default function App() {
     if (viewing) URL.revokeObjectURL(viewing.url);
     setViewing(null);
     setTool(null);
+    setPicking(null);
+    setPickSheet(null);
   }
 
   async function reedit() {
@@ -568,13 +585,119 @@ export default function App() {
     if (!u) return;
     undoRef.current = null;
     setUndo(null);
-    await restorePages(u.items.map(({ t }) => t.id));
+    if (u.moved) {
+      const { created, restore, drop } = u.moved;
+      await (drop ? deleteDocs([created]) : deleteDocRecord(created.id));
+      for (const d of restore) await putDoc(d);
+      setLibKey((k) => k + 1);
+      if (openDoc?.id === created.id) { // 합쳐서 연 문서를 보는 중: 보관함으로 돌아간다
+        const back = backTo.current;
+        await abandonDoc();
+        if (back) setLibrary(back);
+      }
+      if ((openDoc?.id ?? null) !== u.ctx || !u.items.length) return; // 그 문서를 이미 떠났다
+    } else await restorePages(u.items.map(({ t }) => t.id));
     touch();
     const list = [...thumbsRef.current];
     for (const { t, index } of u.items) list.splice(Math.min(index, list.length), 0, t);
     setThumbs(list);
     if (viewing) await open(u.items[0].index, list);
   }, '되돌리지 못했습니다.');
+
+  /** 연 문서에서 저장하지 않고 손을 뗀다 (되돌리기 대기를 확정하지 않는다) */
+  async function abandonDoc() {
+    close();
+    setOpenDoc(null);
+    backTo.current = null;
+    dirty.current = false;
+    stale(null);
+    swapThumbs(await listPages());
+  }
+
+  /** 고른 사진(검토 화면 순서대로) */
+  const pickedThumbs = () => thumbsRef.current.map((t, index) => ({ t, index })).filter(({ t }) => picking?.has(t.id));
+  /** 고른 사진으로 만든 임시 문서 (내보내기용, 저장하지 않는다) */
+  const pickedDoc = (): Doc => {
+    const ids = pickedThumbs().map(({ t }) => t.id);
+    return { id: `pick:${ids.join(',')}`, spaceId: space.id, name: openDoc?.name ?? timestampName('pdf', spacePrefix(space)).replace(/\.pdf$/, ''), createdAt: Date.now(), pages: ids.length, size: 0, blob: undefined as unknown as Blob, pageIds: ids };
+  };
+
+  /** 고른 사진을 지운다 (되돌리기 가능) */
+  const removePicked = () => exclusive(async () => {
+    const items = pickedThumbs();
+    if (!items.length) return;
+    if (openDoc && items.length === thumbs.length) { setMessage('모든 쪽은 지울 수 없어요. 문서를 지우려면 보관함에서 지워 주세요.'); return; }
+    await flushUndo();
+    await trashPages(items.map(({ t }) => t.id));
+    touch();
+    const rest = thumbsRef.current.filter((x) => !picking!.has(x.id));
+    setThumbs(rest);
+    setPicking(null);
+    setMessage(null);
+    hold({ items, label: `${items.length}쪽을 지웠어요` });
+    if (!rest.length) return close();
+    await open(Math.min(viewing?.index ?? 0, rest.length - 1), rest);
+  }, '지우지 못했습니다.');
+
+  /**
+   * 고른 사진을 target 공간의 새 문서로 옮긴다(같은 공간이면 떼어내기). 원래 문서에서는 빠지고, 다 빠지면 원래 문서는 지운다.
+   * 쪽 기록은 그대로 두고 문서의 쪽 목록(pageIds)만 바꾸므로, 되돌리면 문서 기록만 되돌리면 된다.
+   */
+  const movePicked = (target: Space) => exclusive(async () => {
+    const items = pickedThumbs();
+    if (!items.length) return;
+    setPickSheet(null);
+    await flushUndo();
+    const ids = items.map(({ t }) => t.id);
+    const base = openDoc?.name ?? timestampName('pdf', spacePrefix(space)).replace(/\.pdf$/, '');
+    const created = await withPdf({ id: crypto.randomUUID(), spaceId: target.id, name: `${base} 일부`, createdAt: Date.now() }, await getPages(ids));
+    await putDoc(created);
+    const rest = thumbsRef.current.filter((x) => !picking!.has(x.id));
+    const from = openDoc;
+    if (from) {
+      if (rest.length) {
+        const kept = { ...from, pageIds: rest.map((t) => t.id) };
+        await putDoc(kept);
+        setOpenDoc(kept);
+        touch();
+      } else await deleteDocRecord(from.id);
+    }
+    setPicking(null);
+    setMessage(null);
+    hold({ items, ctx: from?.id ?? null, moved: { created, restore: from ? [from] : [], drop: false }, label: `${ids.length}쪽을 ‘${target.name}’ 새 문서로 옮겼어요` });
+    if (rest.length) {
+      setThumbs(rest);
+      await open(Math.min(viewing?.index ?? 0, rest.length - 1), rest);
+      return;
+    }
+    // 다 옮겼다: 원래 문서는 없어졌으니 그 문서에서 나온다
+    const back = backTo.current;
+    if (from) await abandonDoc(); else { setThumbs([]); close(); }
+    if (back) setLibrary(back);
+  }, '옮기지 못했습니다.');
+
+  /**
+   * 보관함에서 고른 문서들을 고른 순서대로 새 문서 하나로 합치고 바로 연다.
+   * keep: 원본 문서를 남긴다(쪽을 복제). 아니면 원본 문서 기록을 지우고 그 쪽들을 새 문서가 가져간다(되돌리기 가능).
+   */
+  const mergeDocs = (docs: Doc[], keep: boolean, view: string | null) => exclusive(async () => {
+    await flushUndo();
+    const base = nextOrder();
+    const src = (await Promise.all(docs.map((d) => listPages(d)))).flat();
+    lastOrder = base + src.length;
+    const pages = src.map((p, i) => ({ ...p, id: keep ? crypto.randomUUID() : p.id, createdAt: base + i }));
+    for (const p of pages) await addPage(p);
+    const created = await withPdf({ id: crypto.randomUUID(), spaceId: docs[0].spaceId, name: `${docs[0].name} 외 ${docs.length - 1}개`, createdAt: Date.now() }, pages);
+    await putDoc(created);
+    if (!keep) for (const d of docs) await deleteDocRecord(d.id);
+    setLibrary(null);
+    const list = swapThumbs(pages);
+    setOpenDoc(created);
+    backTo.current = { view };
+    dirty.current = false;
+    hold({ items: [], ctx: created.id, moved: { created, restore: keep ? [] : docs, drop: keep }, label: keep ? `문서 ${docs.length}개를 합쳤어요` : `문서 ${docs.length}개를 합치고 원본을 지웠어요` });
+    await open(0, list);
+  }, '합치지 못했습니다.');
 
   /**
    * 지금 쪽 목록으로 PDF를 만들어 보관함에 넣는다. base가 있으면 그 문서를 고쳐 쓰고, 없으면 고른 공간에 새 문서를 만든다.
@@ -867,6 +990,7 @@ export default function App() {
                 </button>
               ))}
               <button className="thumb add" onClick={() => { backTo.current = null; close(); }} aria-label="쪽 추가" title="카메라로 돌아가 이어서 찍기"><Icon name="plus" /></button>
+              <button className="strip-btn plain" onClick={() => setPicking(new Set())} disabled={busy}><Icon name="select" size={18} />선택</button>
               {!openDoc && <button className="strip-btn" onClick={() => setDiscarding(true)} disabled={busy}>모두 버리기</button>}
             </div>
           )}
@@ -885,6 +1009,58 @@ export default function App() {
           </footer>
         </div>
       )}
+
+      {viewing && picking && (
+        <div className="pick-view" role="dialog" aria-label="사진 고르기">
+          <header className="app-header">
+            <button className="text-btn" onClick={() => setPicking(null)}>취소</button>
+            <span className="header-title">{picking.size ? `${picking.size}장 고름` : '사진 고르기'}</span>
+            <button className="text-btn primary" onClick={() => setPicking(picking.size === thumbs.length ? new Set() : new Set(thumbs.map((t) => t.id)))}>
+              {picking.size === thumbs.length ? '전체 해제' : '전체 선택'}
+            </button>
+          </header>
+          <ul className="pick-grid" aria-label="문서의 사진">
+            {thumbs.map((t, i) => {
+              const on = picking.has(t.id);
+              return (
+                <li key={t.id}>
+                  <button aria-pressed={on} aria-label={`${i + 1}쪽`} onClick={() => setPicking((s) => { const n = new Set(s); if (!n.delete(t.id)) n.add(t.id); return n; })}>
+                    <img src={t.url} alt="" draggable={false} />
+                    <span className="pick-no">{i + 1}</span>
+                    <span className="pick-mark" aria-hidden="true">{on && <Icon name="check" size={18} />}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <footer className="library-tools select three">
+            <button className="export-btn" disabled={!picking.size || busy} onClick={async () => { const n: Record<string, number> = {}; for (const d of await listDocs().catch(() => [])) n[d.spaceId] = (n[d.spaceId] ?? 0) + 1; setPickCounts(n); setPickSheet('move'); }} aria-label={`고른 ${picking.size}장 옮기기`}><Icon name="move" />옮기기</button>
+            <button className="export-btn" disabled={!picking.size || busy} onClick={() => setPickSheet('export')} aria-label={`고른 ${picking.size}장 내보내기`}><Icon name="share" />내보내기</button>
+            <button className="export-btn danger" disabled={!picking.size || busy} onClick={removePicked} aria-label={`고른 ${picking.size}장 삭제`}><Icon name="trash" />삭제</button>
+          </footer>
+        </div>
+      )}
+      {picking && pickSheet === 'move' && (
+        <SpacePicker
+          title={`고른 ${picking.size}장을 어디로 옮길까요?`}
+          note="고른 사진이 그 공간의 새 문서가 되고 지금 문서에서는 빠져요. 지금 공간을 고르면 새 문서로 떼어내요."
+          spaces={spaces}
+          counts={pickCounts}
+          current={space.id}
+          onPick={movePicked}
+          onClose={() => setPickSheet(null)}
+        />
+      )}
+      {picking && pickSheet === 'export' && (
+        <ExportSheet
+          docs={[pickedDoc()]}
+          title={`고른 ${picking.size}장 내보내기`}
+          spaceQuality={isQuality(space.quality) ? space.quality : undefined}
+          onPc={(f) => { setPickSheet(null); setPcFiles(f); }}
+          onClose={() => setPickSheet(null)}
+        />
+      )}
+      {pcFiles && <SendToPc files={pcFiles} stream={stream} onClose={() => setPcFiles(null)} />}
 
       {settings && <Settings filter={defaultFilter} onFilter={setDefaultFilter} stream={stream} onClose={() => setSettings(false)} />}
 
@@ -953,6 +1129,7 @@ export default function App() {
 
       {library && (
         <Library
+          key={libKey}
           spaces={spaces}
           current={chosen.id}
           view={library.view}
@@ -961,6 +1138,7 @@ export default function App() {
           onSpaces={reloadSpaces}
           onOpen={(doc, view) => openDocument(doc, { view })}
           onShoot={(s) => { pickSpace(s); setLibrary(null); }}
+          onMerge={mergeDocs}
         />
       )}
 
