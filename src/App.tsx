@@ -60,6 +60,7 @@ type Editing = {
   warn?: Warn | null; // 셔터 사진이 흔들렸거나 빛 반사가 있음 → 모서리 맞추기 화면 위에 배너
   split?: Split | null; // 책: 두 쪽 나누는 선
   dewarp?: boolean; // 책: 휜 페이지 펴기 (undefined면 스위치 숨김)
+  missed?: 'live' | 'none'; // 사진에서 모서리를 못 찾음: 화면에 보이던 테두리를 썼다 / 기본 사각형을 썼다
 };
 
 const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -288,18 +289,28 @@ export default function App() {
     return r;
   }
 
+  /**
+   * 셔터 사진에서 모서리를 못 찾았을 때 대신 쓸, 셔터를 누를 때 화면에 보이던 테두리(실시간 인식, 비디오 좌표 → 사진 좌표).
+   * 흰 종이가 은색 노트북 위에 있는 것처럼 대비가 낮은 장면은 프레임마다 잡혔다 놓쳤다 한다. 화면에서 테두리를 보고 눌렀는데
+   * 셔터 사진 한 장에서 놓치면 기본 사각형으로 떨어졌다(제보: 연달아 찍던 2번째 장). 사진 크기가 다르면 비율로 맞춘다.
+   */
+  const seenQuad = (seen: Quad | null, r: { width: number; height: number }): Quad | null =>
+    seen && size ? (seen.map((p) => ({ x: p.x * r.width / size.w, y: p.y * r.height / size.h })) as Quad) : null;
+
   const shoot = () => exclusive(async () => {
     if (!ready) return;
+    const seen = liveQuad;
     const r = await capture();
     // 흔들림·빛 반사는 모서리 맞추기 화면 위 배너로 알리고, 다시 찍을지는 사용자가 고른다
-    setEditing({ ...editingFor(r, r.original, false), warn: r.warn });
+    setEditing({ ...editingFor({ ...r, quad: r.quad ?? seenQuad(seen, r) }, r.original, false, !r.quad && !!seen), warn: r.warn });
   }, '촬영하지 못했습니다.');
 
-  /** 찾은 결과로 모서리 맞추기 상태를 만든다. 책 모드면 나누는 선과 펴기를 켠다. */
-  function editingFor(r: { width: number; height: number; quad: Quad | null; split: Split | null }, original: Blob, fromFile: boolean): Editing {
+  /** 찾은 결과로 모서리 맞추기 상태를 만든다. 책 모드면 나누는 선과 펴기를 켠다. live: 사진에서는 못 찾아 화면에 보이던 테두리를 썼다 */
+  function editingFor(r: { width: number; height: number; quad: Quad | null; split: Split | null }, original: Blob, fromFile: boolean, live = false): Editing {
     const quad = r.quad ?? defaultQuad(r.width, r.height, fromFile ? 0 : 0.08);
     return {
       original, width: r.width, height: r.height, quad, filter: newFilter(), fromFile,
+      missed: live ? 'live' : r.quad ? undefined : 'none',
       ...(book ? { split: r.split ?? midSplit(quad), dewarp: true } : {}),
     };
   }
@@ -316,10 +327,12 @@ export default function App() {
     let ok = true;
     await exclusive(async () => {
       if (!ready || overlay) return;
+      const seen = liveQuad;
       const r = await capture();
-      if (!r.quad) { setMessage('문서를 놓쳤어요. 다시 비춰 주세요.'); return; }
+      const quad = r.quad ?? seenQuad(seen, r); // 자동 촬영은 화면에서 테두리가 멈춰 있을 때만 찍으므로 보통 있다
+      if (!quad) { setMessage('문서를 놓쳤어요. 다시 비춰 주세요.'); return; }
       if (r.warn === 'blur') { ok = false; setMessage('흔들렸어요 · 다시 찍을게요'); return; }
-      await saveAuto(r.original, r.quad, r.split);
+      await saveAuto(r.original, quad, r.split);
     }, '자동 촬영하지 못했습니다.');
     return ok;
   };
@@ -1166,6 +1179,7 @@ export default function App() {
           split={editing.split}
           dewarp={editing.dewarp}
           warn={editing.warn}
+          missed={editing.missed}
           cancelLabel={editing.id ? '취소' : editing.fromFile ? (queue.length ? '건너뛰기' : '취소') : '다시 찍기'}
           onCancel={() => nextEdit(editing)}
           onConfirm={confirmEdit}

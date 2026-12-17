@@ -4,6 +4,13 @@ export type Change = { id: string; title: string; items: string[] };
 
 export const CHANGELOG: Change[] = [
   {
+    id: '2026-12-17',
+    title: '12월 17일',
+    items: [
+      '찍은 사진에서 문서 모서리를 놓치면(흰 종이가 밝은 노트북 위에 있을 때 등) 기본 사각형 대신 찍을 때 화면에 보이던 테두리를 쓰고, 못 찾았을 때는 직접 맞추라고 알려요.',
+    ],
+  },
+  {
     id: '2026-12-11',
     title: '12월 11일',
     items: [

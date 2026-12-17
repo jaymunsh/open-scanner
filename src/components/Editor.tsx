@@ -13,6 +13,8 @@ type Props = {
   dewarp?: boolean;
   /** 셔터 사진 품질 경고: 위에 배너 + 다시 찍기 */
   warn?: Warn | null;
+  /** 사진에서 모서리를 못 찾았다: live면 화면에 보이던 테두리를, none이면 기본 사각형을 놓았다 */
+  missed?: 'live' | 'none';
   cancelLabel: string;
   onCancel: () => void;
   onConfirm: (quad: Quad, filter: Filter, book: { split: Split | null; dewarp: boolean }) => Promise<void>;
@@ -22,7 +24,7 @@ const HANDLE_PX = 12; // 화면에서 보이는 모서리 점 반지름
 const LOUPE_PX = 120;
 
 /** 찍은 사진 위에서 네 모서리를 손으로 끌어 맞추고 필터를 고른다. */
-export function Editor({ image, quad: initial, filter: initialFilter, split: initialSplit, dewarp: initialDewarp, warn, cancelLabel, onCancel, onConfirm }: Props) {
+export function Editor({ image, quad: initial, filter: initialFilter, split: initialSplit, dewarp: initialDewarp, warn, missed, cancelLabel, onCancel, onConfirm }: Props) {
   const [quad, setQuad] = useState<Quad>(initial);
   const [split, setSplit] = useState<Split | null>(initialSplit ?? null);
   const [splitOn, setSplitOn] = useState(!!initialSplit);
@@ -113,6 +115,13 @@ export function Editor({ image, quad: initial, filter: initialFilter, split: ini
           <span>{warn === 'blur' ? '흔들렸어요' : '빛 반사가 있어요'}<small>{warn === 'blur' ? '글자가 흐릴 수 있어요' : WARN_TEXT.glare.split(', ')[1]}</small></span>
           <button onClick={onCancel} disabled={busy}>다시 찍기</button>
         </div>
+      )}
+      {missed && (
+        <p className="miss-note" role="status">
+          {missed === 'live'
+            ? <>사진에서 다시 찾지 못해 화면에 보이던 테두리를 놓았어요<small>모서리가 종이에 맞는지 확인해 주세요</small></>
+            : <>자동으로 못 찾았어요<small>모서리를 직접 맞춰 주세요. 종이와 바닥 색이 다를수록 잘 찾아요</small></>}
+        </p>
       )}
       <div className="editor-stage">
         <svg
