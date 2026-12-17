@@ -1,7 +1,7 @@
 // 무거운 이미지 처리는 전부 여기서(보통 Worker 안에서 돈다): 실시간 인식, 겹쳐 찍기, 원근 보정, 필터, JPEG 인코딩.
 // 화면 스레드는 프레임을 넘기고 결과만 받는다.
-import { aiDetect, aiRefineLimit, loadAI } from './ai';
-import { DETECT_SIZE, deskew, detectQuad, findSplit, refineQuad, warpQuad, type Quad, type Split } from './detect';
+import { AI_PADS, aiDetect, aiRefineLimit, loadAI } from './ai';
+import { DETECT_SIZE, deskew, detectQuad, findSplit, refineQuad, snapQuad, warpQuad, type Quad, type Split } from './detect';
 import { dewarp, lineDeviation } from './dewarp';
 import { applyFilter, type Filter } from './enhance';
 import { loadOpenCV, type CV } from './opencv';
@@ -13,21 +13,45 @@ let cv: CV;
 export type Engine = 'ai' | 'opencv';
 /** 실시간 AI 인식이 이보다 오래 걸리면(최근 5번 중앙값) 느린 기기로 보고 실시간은 OpenCV로 바꾼다. 셔터·불러오기는 계속 AI. */
 const SLOW_MS = 150;
-const ai = { ok: false, slow: false, note: 'AI 불러오는 중' as string | null, times: [] as number[] };
+const ai = { ok: false, slow: false, note: 'AI 불러오는 중' as string | null, times: [] as number[], pad: 0 };
 
-/** AI로 먼저 찾고, 못 찾거나 AI를 쓸 수 없으면 OpenCV 방식으로. */
-async function detect(m: CV, book: boolean, live: boolean): Promise<{ quad: Quad | null; engine: Engine }> {
+/** 변 맞추기 점수가 이 이상이면 종이를 제대로 잡은 것으로 보고 더 찾지 않는다 */
+const GOOD_SNAP = 0.6;
+/** 두 사각형이 같은 곳인가: 네 모서리가 모두 영상 대각선의 3% 안 */
+const agree = (a: Quad, b: Quad, m: CV) => a.every((p, i) => Math.hypot(p.x - b[i].x, p.y - b[i].y) < 0.03 * Math.hypot(m.cols, m.rows));
+
+/**
+ * AI로 먼저 찾고, 못 찾거나 AI를 쓸 수 없으면 OpenCV 방식으로.
+ * 문서 모드는 찾은 변을 가까운 종이 경계에 붙이고(snapQuad: 은색 노트북 위 흰 종이처럼 겹친 사각형에서 바깥 테두리로 끌린 변을 안쪽 종이로)
+ * 종이가 화면을 크게 채우면 AI가 못 찾거나 엉뚱한 모서리를 내므로 둘레를 늘여(AI_PADS) 다시 본다.
+ * 셔터: 못 찾으면 다음 늘이기로. 찾았는데 변 맞추기 점수(네 변이 종이 경계다운지)가 낮으면 한 번 더 늘여 보고, 두 결과가 다르면 점수가 높은 쪽.
+ * 실시간: 프레임 시간을 늘리지 않게 한 프레임에 한 번만 보고, 못 찾으면 다음 프레임은 다음 늘이기로.
+ * 책 모드는 예전과 같다(휜 변은 곧은 경계에 붙이지 않는다).
+ */
+async function detect(m: CV, book: boolean, live: boolean, minArea = 0.15): Promise<{ quad: Quad | null; engine: Engine }> {
   if (!live || (ai.ok && !ai.slow)) {
     const t = performance.now();
-    const r = await aiDetect(cv, m).catch(() => null);
+    const pads = book ? [0] : live ? [AI_PADS[ai.pad]] : AI_PADS;
+    let best: { quad: Quad; score: number } | null = null;
+    for (const pad of pads) {
+      const r = await aiDetect(cv, m, minArea, pad).catch(() => null);
+      if (!r) continue;
+      const c = book ? { quad: r.quad, score: 1 } : snapQuad(cv, m, r.quad, r.scores);
+      if (!best) { best = c; if (c.score >= GOOD_SNAP) break; continue; }
+      // 두 번째 후보: 처음 것과 같은 곳이면 처음 것(늘이지 않은 쪽이 더 정확하다), 다르면 종이 경계다운 쪽
+      if (!agree(best.quad, c.quad, m) && c.score > best.score) best = c;
+      break;
+    }
     if (live) {
       ai.times = [...ai.times.slice(-4), performance.now() - t];
       const med = [...ai.times].sort((a, b) => a - b)[ai.times.length >> 1];
       if (ai.times.length >= 5 && med > SLOW_MS) { ai.slow = true; ai.note = `느린 기기(AI ${Math.round(med)}ms): OpenCV로 인식`; }
+      if (!best) ai.pad = (ai.pad + 1) % AI_PADS.length; // 못 찾으면 다음 프레임은 다음 늘이기로, 찾으면 그대로
     }
-    if (r) return { quad: r.quad, engine: 'ai' };
+    if (best) return { quad: best.quad, engine: 'ai' };
   }
-  return { quad: detectQuad(cv, m, book), engine: 'opencv' };
+  const q = detectQuad(cv, m, book, minArea);
+  return { quad: q && (book ? q : snapQuad(cv, m, q).quad), engine: 'opencv' };
 }
 
 function bitmapToMat(b: ImageBitmap): CV {
@@ -57,12 +81,12 @@ async function encode(m: CV, quality: number, maxSide = 0): Promise<Blob> {
 }
 
 /** 원본 해상도 Mat에서 문서(책이면 펼친 두 쪽 전체)를 찾아 원본 좌표로 돌려준다. 모서리는 원본에서 RANSAC으로 다듬는다. */
-async function find(m: CV, book: boolean): Promise<{ quad: Quad | null; split: Split | null; engine: Engine }> {
+async function find(m: CV, book: boolean, minArea?: number): Promise<{ quad: Quad | null; split: Split | null; engine: Engine }> {
   const k = DETECT_SIZE / Math.min(m.cols, m.rows);
   const small = new cv.Mat();
   try {
     cv.resize(m, small, new cv.Size(0, 0), k, k, cv.INTER_AREA);
-    const { quad: q, engine } = await detect(small, book, false);
+    const { quad: q, engine } = await detect(small, book, false, minArea);
     const coarse = q && (q.map((p) => ({ x: p.x / k, y: p.y / k })) as Quad);
     const quad = coarse && refineQuad(cv, m, coarse, book, engine === 'ai' ? aiRefineLimit(m.cols, m.rows) : Infinity);
     return { quad, split: book && quad ? findSplit(cv, m, quad) : null, engine };
@@ -148,10 +172,10 @@ const ops = {
       new Set([mat, ...mats]).forEach((m) => m.delete());
     }
   },
-  /** 불러온 사진: 크기와 찾은 사각형 */
-  find: async (blob: Blob, book: boolean) => {
+  /** 불러온 사진: 크기와 찾은 사각형. minArea는 평가용(SmartDoc처럼 작게 찍힌 문서) */
+  find: async (blob: Blob, book: boolean, minArea?: number) => {
     const m = await decode(blob);
-    try { return { width: m.cols, height: m.rows, ...(await find(m, book)) }; } finally { m.delete(); }
+    try { return { width: m.cols, height: m.rows, ...(await find(m, book, minArea)) }; } finally { m.delete(); }
   },
   /** PC로 보내기 연결: 카메라 프레임에서 QR 글자를 읽는다. 없으면 빈 문자열 */
   qr: async (img: ImageData) => {

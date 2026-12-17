@@ -357,3 +357,165 @@ export function defaultQuad(w: number, h: number, inset = 0.08): Quad {
   const x = w * inset, y = h * inset;
   return [{ x, y }, { x: w - x, y }, { x: w - x, y: h - y }, { x, y: h - y }];
 }
+
+/** 변 맞추기에서 쓰는 직선: 변 a→b를 따라 f(0~1) 위치에서 바깥 법선 방향으로 s0 + (s1 - s0)·f 만큼 떨어진 직선 */
+type SideLine = { s0: number; s1: number; support: number };
+
+/**
+ * 변 근처의 곧은 경계 후보. 변을 따라 K곳에서 법선 방향 밝기 단면을 보고, 양쪽 띠(폭 w) 평균의 차가 T 이상인
+ * 계단(어느 쪽이 밝든)을 모은다. 띠 평균이라 글줄·표 괘선 같은 가는 선은 약하다. 모은 점에서 직선을 차례로 뽑는다(RANSAC).
+ */
+function sideLines(px: Uint8Array, W: number, H: number, a: Point, b: Point, rIn: number, rOut: number, w: number, T: number): SideLine[] {
+  const L = Math.hypot(b.x - a.x, b.y - a.y);
+  const t = { x: (b.x - a.x) / L, y: (b.y - a.y) / L }, n = { x: t.y, y: -t.x };
+  const at = (x: number, y: number) => {
+    const xi = Math.round(x), yi = Math.round(y);
+    return xi < 0 || yi < 0 || xi >= W || yi >= H ? NaN : px[yi * W + xi];
+  };
+  const K = 40, F0 = 0.06, F1 = 0.94;
+  const pts: { f: number; s: number; k: number }[] = [];
+  for (let k = 0; k < K; k++) {
+    const f = F0 + (F1 - F0) * k / (K - 1);
+    const c = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    const lo = -Math.round(rIn) - w, hi = Math.round(rOut) + w;
+    const v: number[] = [];
+    for (let s = lo; s <= hi; s++) {
+      let sum = 0, cnt = 0;
+      for (let j = -1; j <= 1; j++) { const x = at(c.x + s * n.x + j * t.x, c.y + s * n.y + j * t.y); if (!Number.isNaN(x)) { sum += x; cnt++; } }
+      v.push(cnt ? sum / cnt : NaN);
+    }
+    const pre = [0];
+    for (const x of v) pre.push(pre[pre.length - 1] + (Number.isNaN(x) ? 0 : x));
+    const bad = v.map((x) => Number.isNaN(x));
+    const step: number[] = v.map((_, i) => {
+      if (i < w || i + w >= v.length || bad.slice(i - w, i + w + 1).some(Boolean)) return 0;
+      return (pre[i + w + 1] - pre[i + 1]) / w - (pre[i] - pre[i - w]) / w; // 바깥 띠 - 안쪽 띠
+    });
+    const peaks: { s: number; g: number }[] = [];
+    for (let i = 1; i + 1 < step.length; i++) {
+      const g = Math.abs(step[i]);
+      if (g >= T && g >= Math.abs(step[i - 1]) && g > Math.abs(step[i + 1])) peaks.push({ s: i + lo, g });
+    }
+    // 한 곳에서 센 계단 넷까지만 (점이 많으면 직선 뽑기가 느려진다)
+    for (const p of peaks.sort((x, y) => y.g - x.g).slice(0, 4)) pts.push({ f, s: p.s, k });
+  }
+  // 직선 뽑기: 두 점으로 직선을 세우고 들어맞는 표본 수(한 곳에 하나)를 센다. 가장 많은 것부터, 쓴 점은 빼고 다시.
+  const tol = Math.max(1.5, w * 0.6);
+  const lines: SideLine[] = [];
+  let left = pts;
+  for (let round = 0; round < 4 && left.length >= 2; round++) {
+    let best: { s0: number; s1: number; inl: typeof pts } | null = null;
+    let seed = 12345; // 같은 입력이면 같은 결과 (실시간 표시가 떨리지 않게)
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let it = 0; it < 250; it++) {
+      const p = left[Math.floor(rnd() * left.length)], q = left[Math.floor(rnd() * left.length)];
+      if (Math.abs(p.f - q.f) < 0.25) continue;
+      const m = (q.s - p.s) / (q.f - p.f), s0 = p.s - m * p.f;
+      if (Math.abs(m) > 0.25 * L) continue; // 변과 거의 나란한 것만
+      const seen = new Set<number>();
+      const inl = left.filter((r) => Math.abs(r.s - (s0 + m * r.f)) <= tol && !seen.has(r.k) && seen.add(r.k));
+      if (!best || inl.length > best.inl.length) best = { s0, s1: s0 + m, inl };
+    }
+    if (!best || best.inl.length < 4) break;
+    // 들어맞는 점으로 최소제곱
+    const N = best.inl.length, mf = best.inl.reduce((x, r) => x + r.f, 0) / N, ms = best.inl.reduce((x, r) => x + r.s, 0) / N;
+    let sff = 0, sfs = 0;
+    for (const r of best.inl) { sff += (r.f - mf) ** 2; sfs += (r.f - mf) * (r.s - ms); }
+    const m = sff ? sfs / sff : 0;
+    lines.push({ s0: ms - m * mf, s1: ms - m * mf + m, support: N / K });
+    const used = new Set(best.inl);
+    left = left.filter((r) => !used.has(r));
+  }
+  return lines;
+}
+
+/**
+ * 사각형의 각 변을 가까운 곧고 긴 경계에 붙인다. 겹친 사각형(은색 노트북 위 흰 종이)에서 AI가 바깥(노트북) 테두리나 모서리로
+ * 끌린 변을 안쪽 종이 경계로 옮긴다: 변마다 길게(SNAP_SUPPORT 이상) 이어지는 경계 중 가장 안쪽 것을 고른다.
+ * 종이가 그늘져 노트북보다 어두울 수도 있어 밝기 방향은 따지지 않는다. 경계를 못 찾은 변은 그대로 둔다.
+ * 결과가 볼록하지 않거나 너무 작아지면 원래 사각형을 돌려준다. img는 작게 줄인 RGBA(실시간·셔터 모두 짧은 변 DETECT_SIZE).
+ */
+export const SNAP_SUPPORT = 0.7;
+const EDGE_MIN = 0.65;
+/** 지금 변이 이 비율 이상에서 무언가의 경계이면(밝기가 갈림) 종이 경계를 찾아 옮긴다. 비스듬히 끌린 변은 일부만 경계 위에 있다 */
+const STEP_MIN = 0.3;
+/** 변을 옮기는 최소 거리 (사각형 짧은 변 대비). SmartDoc 잡지 쪽에서 여백 안 사진 경계로 몇 px 옮겨지던 것을 막는다 */
+const MIN_MOVE = 0.04;
+/** AI 모서리 확신(heatmap 최고값)이 이 이상이면 그 모서리의 변은 옮기지 않는다 */
+const SURE = 0.85;
+export function snapQuad(cv: CV, img: CV, q: Quad, sure?: number[]): { quad: Quad; score: number } {
+  const gray = new cv.Mat();
+  cv.cvtColor(img, gray, cv.COLOR_RGBA2GRAY);
+  try {
+    const W = gray.cols, H = gray.rows, px = gray.data as Uint8Array;
+    const d = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+    const short = Math.min(d(q[0], q[1]), d(q[1], q[2]), d(q[2], q[3]), d(q[3], q[0]));
+    const w = Math.max(2, Math.round(short * 0.02));
+    /** 직선 위 f 위치에서 법선 방향 [o0, o1] 띠(변 방향으로 ±2px)의 바탕 밝기: 밝은 쪽 80% 값(글자·괘선·사진이 섞여도 종이 바탕 밝기가 나온다) */
+    const strip = (c: Point, n: Point, o0: number, o1: number, spread = false) => {
+      const v: number[] = [];
+      for (let o = Math.round(o0); o <= Math.round(o1); o++) for (let j = -2; j <= 2; j++) {
+        const x = Math.round(c.x + n.x * o - n.y * j), y = Math.round(c.y + n.y * o + n.x * j);
+        if (x >= 0 && y >= 0 && x < W && y < H) v.push(px[y * W + x]);
+      }
+      if (v.length < 5) return NaN;
+      v.sort((x, y) => x - y);
+      const hi = v[Math.floor(v.length * 0.8)];
+      return spread ? hi - v[Math.floor(v.length * 0.2)] : hi;
+    };
+    /**
+     * 종이 경계다움: 변을 따라 몇 곳에서, 바로 안쪽 띠(A)가 더 안쪽(C, 종이)과 같고 바로 바깥 띠(B)와는 다른 비율.
+     * step만 true면 A와 B가 다르기만 한 비율(무언가의 경계인가). gap이면 바깥 띠를 원래 변까지 넓힌다(옮긴 선 바깥 틈 전체가 종이가 아니어야 한다).
+     */
+    const edgeness = (a: Point, b: Point, n: Point, l: SideLine, step = false, gap = false) => {
+      let hit = 0, all = 0;
+      for (let k = 0; k <= 24; k++) {
+        const f = 0.08 + 0.84 * k / 24, s = l.s0 + (l.s1 - l.s0) * f;
+        const c = { x: a.x + (b.x - a.x) * f + n.x * s, y: a.y + (b.y - a.y) * f + n.y * s };
+        const o1 = gap ? Math.max(1 + sw, -s - 1) : 1 + sw;
+        const A = strip(c, n, -1 - sw, -1), B = strip(c, n, 1, o1), C = strip(c, n, -far1, -far0);
+        if (Number.isNaN(A + B + C)) continue;
+        all++;
+        // 틈은 노트북 팜레스트처럼 고르다. 잡지의 사진·글 단처럼 얼룩덜룩하면 종이 안쪽이다
+        const even = !gap || strip(c, n, 1, o1, true) <= 24;
+        if (Math.abs(A - B) >= 8 && even && (step || Math.abs(A - C) <= Math.max(6, 0.5 * Math.abs(A - B)))) hit++;
+      }
+      return all ? hit / all : 0;
+    };
+    const sw = Math.max(2, Math.round(short * 0.03)), far0 = Math.round(short * 0.06), far1 = Math.round(short * 0.12);
+    const sides = [0, 1, 2, 3].map((i) => {
+      const a = q[i], b = q[(i + 1) % 4];
+      const L = d(a, b), n = { x: (b.y - a.y) / L, y: -(b.x - a.x) / L };
+      const lines = [{ s0: 0, s1: 0, support: 1 }, ...sideLines(px, W, H, a, b, short * 0.14, short * 0.05, w, 6).filter((l) => l.support >= SNAP_SUPPORT)];
+      // 종이 경계다움(edgeness)이 변의 대부분에서 맞아야 한다. 표 괘선·글줄은 바깥도 종이라 떨어지고, 제목 막대처럼 짧은 것은 비율이 모자라고,
+      // 노트북 테두리는 바로 안쪽이 노트북(팜레스트)이라 더 안쪽 종이와 달라 떨어진다.
+      // 변은 이럴 때만 옮긴다: 지금 변이 종이 경계답지 않은데 무언가의 뚜렷한 경계(노트북 테두리)이다. 지금 변이 종이 경계이거나,
+      // 아무 경계도 아니면(흰 노트북 위 흰 종이처럼 대비가 아주 낮음) AI를 믿고 그대로 둔다.
+      const here = lines[0];
+      // AI가 두 모서리를 모두 확신하는(SURE 이상) 변은 옮기지 않는다: 노트북 쪽으로 끌린 모서리는 확신이 낮았다(오너 사진 0.77·0.54, SmartDoc은 대개 0.9 넘음)
+      const doubt = !sure || Math.min(sure[i], sure[(i + 1) % 4]) < SURE;
+      const move = doubt && edgeness(a, b, n, here) < EDGE_MIN && edgeness(a, b, n, here, true) >= STEP_MIN;
+      // 노트북 테두리와 종이 경계 사이에는 팜레스트 띠가 있다. 짧은 변의 MIN_MOVE보다 가까운 안쪽 선은 종이 여백 안의 사진·글 경계로 보고 옮기지 않고,
+      // 옮길 선과 원래 변 사이 틈이 종이 바탕(흰 여백)이면 옮기지 않는다
+      const ok = move ? lines.slice(1).filter((l) => -(l.s0 + l.s1) / 2 >= MIN_MOVE * short && edgeness(a, b, n, l, false, true) >= EDGE_MIN) : [];
+      const pick = ok.sort((x, y) => (x.s0 + x.s1) - (y.s0 + y.s1))[0]; // 가장 안쪽
+      const s0 = pick?.s0 ?? 0, s1 = pick?.s1 ?? 0;
+      const p = { x: a.x + n.x * s0, y: a.y + n.y * s0 }, p2 = { x: b.x + n.x * s1, y: b.y + n.y * s1 };
+      return { p, u: { x: p2.x - p.x, y: p2.y - p.y }, e: edgeness(a, b, n, pick ?? lines[0]) };
+    });
+    const out = q.map((p0, i) => {
+      const l1 = sides[(i + 3) % 4], l2 = sides[i];
+      const den = l1.u.x * l2.u.y - l1.u.y * l2.u.x;
+      if (Math.abs(den) < 1e-9) return p0;
+      const s = ((l2.p.x - l1.p.x) * l2.u.y - (l2.p.y - l1.p.y) * l2.u.x) / den;
+      return { x: l1.p.x + s * l1.u.x, y: l1.p.y + s * l1.u.y };
+    }) as Quad;
+    const turn = out.map((a, i) => { const b = out[(i + 1) % 4], c = out[(i + 2) % 4]; return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x); });
+    const convex = turn.every((v) => v > 0) || turn.every((v) => v < 0);
+    const ok = convex && polyArea(out) > 0.6 * polyArea(q) && out.every((p, i) => d(p, q[i]) < short * 0.3);
+    // 점수: 네 변 중 가장 약한 변의 종이 경계다움 (0~1). 엉뚱한 곳(종이 안쪽 글자 끝 등)에 놓인 변이 있으면 낮다
+    return ok ? { quad: out, score: Math.min(...sides.map((x) => x.e)) } : { quad: q, score: 0 };
+  } finally {
+    gray.delete();
+  }
+}

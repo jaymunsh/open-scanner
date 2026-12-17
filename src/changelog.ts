@@ -4,6 +4,13 @@ export type Change = { id: string; title: string; items: string[] };
 
 export const CHANGELOG: Change[] = [
   {
+    id: '2026-12-17-2',
+    title: '12월 17일 (2)',
+    items: [
+      '여백이 많은 종이나 노트북 위에 놓인 종이도 더 잘 찾아요. 종이를 화면 가득 가까이 찍어도 모서리를 잡아요.',
+    ],
+  },
+  {
     id: '2026-12-17',
     title: '12월 17일',
     items: [
